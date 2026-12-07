@@ -1,0 +1,23 @@
+[package]
+name = "wedge-engine"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+
+[dependencies]
+arrow = "58.4.2"
+datafusion = "=54.2.0"
+dbsp = "=0.334.3"
+igloo-auth = { git = "https://github.com/igloodb/igloodb", rev = "daff2afff77ac01d6a945c8c734f466be3c380d3" }
+igloo-query = { git = "https://github.com/igloodb/igloodb", rev = "daff2afff77ac01d6a945c8c734f466be3c380d3" }
+igloo-server = { git = "https://github.com/igloodb/igloodb", rev = "daff2afff77ac01d6a945c8c734f466be3c380d3" }
+igloo-storage = { git = "https://github.com/igloodb/igloodb", rev = "daff2afff77ac01d6a945c8c734f466be3c380d3" }
+rdkafka = "0.40"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net"] }
+tundra-core = { git = "https://github.com/igloodb/igloodb", rev = "daff2afff77ac01d6a945c8c734f466be3c380d3", features = ["kafka"] }
+url = "2.5.9"
+
+[dev-dependencies]
+async-trait = "0.1.92"
+tempfile = "3.27.0"

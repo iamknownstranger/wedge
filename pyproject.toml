@@ -1,0 +1,32 @@
+[project]
+name = "wedge"
+version = "0.1.0"
+description = "A multi-venue paper trading desk and replayable intraday risk benchmark"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "adbc-driver-flightsql>=1.13,<2",
+    "aiohttp>=3.13,<4",
+    "altair>=5.5,<6",
+    "certifi>=2026.11.20",
+    "confluent-kafka>=2.10,<3",
+    "polars>=1.44,<2",
+    "psycopg[binary]>=3.3,<4",
+    "pyarrow>=20",
+    "pyiceberg[sql-sqlite]>=0.12,<0.13",
+    "sortedcontainers>=2.4,<3",
+    "streamlit>=1.53,<2",
+    "websockets>=15,<17",
+]
+
+[dependency-groups]
+dev = ["pip-audit>=2.10,<3", "ruff>=0.14,<1"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

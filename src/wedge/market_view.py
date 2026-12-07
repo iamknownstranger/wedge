@@ -1,0 +1,309 @@
+"""Market summary, live charts, and the venue ladder."""
+
+from collections import deque
+from datetime import UTC, datetime
+from html import escape
+from time import time
+
+import altair as alt
+import streamlit as st
+
+from .instruments import LIVE_INSTRUMENTS
+from .live_view import display
+
+
+def heading(title, detail=""):
+    st.html(
+        f'<div class="w-title"><h2>{escape(title)}</h2><span>{escape(detail)}</span></div>'
+    )
+
+
+def table(headers, rows, label):
+    columns = "".join(f'<th scope="col">{escape(title)}</th>' for title in headers)
+    body = "".join(
+        "<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in rows
+    )
+    return f'<table class="w-table" aria-label="{escape(label)}"><thead><tr>{columns}</tr></thead><tbody>{body}</tbody></table>'
+
+
+def top_quotes(venues):
+    fresh = [
+        v for v in venues if v["live"] and v["bid"] is not None and v["ask"] is not None
+    ]
+    if not fresh:
+        return None, None, None
+    bid = max(v["bid"] for v in fresh)
+    ask = min(v["ask"] for v in fresh)
+    if bid > ask:
+        latest = min(fresh, key=lambda item: item["age_ms"])
+        return bid, ask, (latest["bid"] + latest["ask"]) / 2
+    return bid, ask, (bid + ask) / 2
+
+
+def quote_strip(venues, symbol):
+    bid, ask, mid = top_quotes(venues)
+    spread = (ask - bid) * 10000 / mid if mid is not None else None
+    live = sum(v["live"] for v in venues)
+    places = LIVE_INSTRUMENTS[symbol].price_places
+    cells = [
+        (symbol.replace("-", "/") + " · MID", display(mid, places), "w-lead", ""),
+        ("Best bid", display(bid, places), "", "w-pos"),
+        ("Best ask", display(ask, places), "", "w-neg"),
+        (
+            "Spread",
+            "Crossed"
+            if spread is not None and spread < 0
+            else f"{display(spread, 3)} bps"
+            if spread is not None
+            else "—",
+            "",
+            "w-warn" if spread is not None and spread < 0 else "",
+        ),
+        (
+            "Venue feeds",
+            f"{live}/{len(venues)} live",
+            "",
+            "w-pos" if live else "w-warn",
+        ),
+    ]
+    body = "".join(
+        f'<div class="{block}"><span class="w-label">{escape(label)}</span>'
+        f'<span class="w-value {color}">{escape(value)}</span></div>'
+        for label, value, block, color in cells
+    )
+    st.html(f'<div class="w-market">{body}</div>')
+
+
+def ladder_rows(venues, side, count):
+    rows = [
+        dict(venue=v["name"], price=lvl["price"], size=lvl["qty"])
+        for v in venues
+        if v["live"]
+        for lvl in v[side]
+    ]
+    return sorted(rows, key=lambda level: level["price"], reverse=side == "bids")[
+        :count
+    ]
+
+
+def venue_label(name):
+    tag = {
+        "Kraken": "w-k",
+        "Coinbase": "w-c",
+        "Bitstamp": "w-s",
+        "Bitfinex": "w-f",
+        "Gemini": "w-g",
+    }.get(name, "")
+    return f'<span class="w-venue"><i class="w-dot {tag}"></i>{escape(name)}</span>'
+
+
+def book(venues, symbol):
+    heading("Order book", "Top 5 levels per side")
+    unit = symbol.split("-")[0]
+    both = []
+    for side, color, title in (("bids", "w-pos", "Bid"), ("asks", "w-neg", "Ask")):
+        rows = [
+            (
+                venue_label(row["venue"]),
+                f'<strong class="{color}">{display(row["price"], LIVE_INSTRUMENTS[symbol].price_places)}</strong>',
+                display(row["size"], 5),
+            )
+            for row in ladder_rows(venues, side, 5)
+        ]
+        both.append(table(["Venue", f"{title} · USD", unit], rows, f"{title} levels"))
+    st.html('<div class="w-depth">' + "".join(both) + "</div>")
+
+
+def venues_panel(venues):
+    heading("Venue comparison", "Public WebSockets")
+    rows = []
+    for v in venues:
+        status = "Live" if v["live"] else "Stale" if v["bid"] is not None else "Waiting"
+        state_color = "w-pos" if v["live"] else "w-warn"
+        rows.append(
+            (
+                venue_label(v["name"]),
+                f'<span class="{state_color}">{status}</span>',
+                display(v["rtt_ms"], 0),
+                display(v["fee_bps"], 0),
+                display(v["updates_per_s"], 1),
+            )
+        )
+    st.html(
+        table(
+            ["Venue", "Status", "RTT ms", "Fee bps", "Updates/s"],
+            rows,
+            "Live exchange comparison",
+        )
+    )
+    with st.expander("Quote and feed detail"):
+        st.dataframe(
+            [
+                {
+                    "Venue": v["name"],
+                    "Bid (USD)": v["bid"],
+                    "Ask (USD)": v["ask"],
+                    "Spread (bps)": v["spread_bps"],
+                    "Feed delay (ms)": v["event_lag_ms"],
+                    "Quote age (ms)": v["age_ms"],
+                }
+                for v in venues
+            ],
+            hide_index=True,
+            use_container_width=True,
+        )
+
+
+def chart_theme(chart):
+    return (
+        chart.configure(
+            background="transparent",
+            padding={"left": 4, "right": 8, "top": 5, "bottom": 4},
+        )
+        .configure_view(stroke=None)
+        .configure_axis(
+            domain=False,
+            tickColor="#304562",
+            gridColor="#25374e",
+            labelColor="#abc0d7",
+            titleColor="#a2b6ce",
+            labelFontSize=10,
+            titleFontSize=10,
+            titleFontWeight=500,
+        )
+        .configure_legend(
+            labelColor="#b9c9df", titleColor="#b9c9df", orient="top-right"
+        )
+    )
+
+
+def depth_chart(venues, mid, unit, price_format):
+    rows = []
+    for side, label in (("bids", "Bids"), ("asks", "Asks")):
+        cumulative = 0.0
+        for level in ladder_rows(venues, side, 20):
+            cumulative += level["size"]
+            rows.append(
+                {
+                    "price": level["price"],
+                    "depth": cumulative,
+                    "side": label,
+                    "venue": level["venue"],
+                    "size": level["size"],
+                }
+            )
+    if not rows:
+        st.info("Waiting for fresh order-book depth.")
+        return
+    # The bids accumulate from the inside out, in reverse price order.
+    points = alt.Chart(alt.Data(values=rows))
+    layers = []
+    for label, color, direction in (
+        ("Bids", "#62e3bc", "descending"),
+        ("Asks", "#ff8596", "ascending"),
+    ):
+        layers.append(
+            points.transform_filter(alt.datum.side == label)
+            .mark_area(
+                interpolate="step-after",
+                opacity=0.24,
+                line={"color": color, "strokeWidth": 1.6},
+                color=color,
+            )
+            .encode(
+                x=alt.X(
+                    "price:Q",
+                    title="Price · USD",
+                    scale=alt.Scale(zero=False),
+                    axis=alt.Axis(tickCount=5, format=price_format),
+                ),
+                y=alt.Y(
+                    "depth:Q",
+                    title=f"Cumulative {unit}",
+                    axis=alt.Axis(tickCount=4, format="~s"),
+                ),
+                order=alt.Order("price:Q", sort=direction),
+                tooltip=[
+                    "side:N",
+                    "venue:N",
+                    alt.Tooltip("price:Q", format=price_format),
+                    alt.Tooltip("size:Q", format=".5f"),
+                    alt.Tooltip("depth:Q", format=".5f"),
+                ],
+            )
+        )
+    if mid is not None:
+        layers.append(
+            alt.Chart(alt.Data(values=[{"price": mid}]))
+            .mark_rule(color="#a8bad1", strokeDash=[3, 4], opacity=0.75)
+            .encode(x="price:Q")
+        )
+    st.altair_chart(
+        chart_theme(alt.layer(*layers).properties(height=210)), use_container_width=True
+    )
+
+
+def market_chart(venues, symbol, view):
+    bid, ask, mid = top_quotes(venues)
+    history = st.session_state.setdefault("wedge_quote_history", {})
+    samples = history.setdefault(symbol, deque(maxlen=900))
+    now = time()
+    if mid is not None and (not samples or now - samples[-1]["epoch"] >= 1.7):
+        samples.append(
+            {
+                "epoch": now,
+                "ts": datetime.fromtimestamp(now, UTC).isoformat(),
+                "Midpoint": mid,
+                "Best bid": bid,
+                "Best ask": ask,
+            }
+        )
+    unit = symbol.split("-")[0]
+    price_format = f",.{LIVE_INSTRUMENTS[symbol].price_places}f"
+    if view == "Depth":
+        st.html(
+            '<div class="w-legend"><span class="w-pos"><i class="w-dot"></i>Bids</span>'
+            '<span class="w-neg"><i class="w-dot"></i>Asks</span></div>'
+        )
+        depth_chart(venues, mid, unit, price_format)
+        return
+    if len(samples) < 2:
+        st.info(
+            "Collecting quotes for this session. The chart starts after two updates."
+        )
+        return
+    quotes = alt.Chart(alt.Data(values=list(samples))).transform_fold(
+        ["Midpoint", "Best bid", "Best ask"], as_=["Quote", "Price"]
+    )
+    chart = (
+        quotes.mark_line(strokeWidth=1.7)
+        .encode(
+            x=alt.X(
+                "ts:T",
+                title="UTC",
+                scale=alt.Scale(type="utc"),
+                axis=alt.Axis(format="%H:%M:%S", tickCount=4),
+            ),
+            y=alt.Y(
+                "Price:Q",
+                title="Price · USD",
+                scale=alt.Scale(zero=False),
+                axis=alt.Axis(format=price_format, tickCount=5),
+            ),
+            color=alt.Color(
+                "Quote:N",
+                title=None,
+                scale=alt.Scale(
+                    domain=["Midpoint", "Best bid", "Best ask"],
+                    range=["#a4bbff", "#62e3bc", "#ff8596"],
+                ),
+            ),
+            tooltip=[
+                alt.Tooltip("ts:T", format="%H:%M:%S", title="Time"),
+                "Quote:N",
+                alt.Tooltip("Price:Q", format=price_format),
+            ],
+        )
+        .properties(height=210)
+    )
+    st.altair_chart(chart_theme(chart), use_container_width=True)

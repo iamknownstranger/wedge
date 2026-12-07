@@ -1,0 +1,427 @@
+"""Live venue comparison and paper order ticket."""
+
+import csv
+import json
+from datetime import UTC, datetime
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from html import escape
+from io import StringIO
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+from uuid import uuid4
+
+import streamlit as st
+
+from .instruments import LIVE_INSTRUMENTS
+
+
+def get(url, path, data=None, *, request_key=None):
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    if request_key is not None:
+        headers["Idempotency-Key"] = request_key
+    request = Request(
+        url + path,
+        data=json.dumps(data).encode() if data is not None else None,
+        headers=headers,
+    )
+    try:
+        with urlopen(request, timeout=4) as response:
+            return json.load(response)
+    except HTTPError as exc:
+        raise ValueError(exc.read().decode()) from exc
+    except (URLError, TimeoutError) as exc:
+        raise ValueError("The live exchange worker is unavailable.") from exc
+
+
+def display(value, decimals=2):
+    return f"{float(value):,.{decimals}f}" if value is not None else "—"
+
+
+POLICIES = {
+    "All-in cost": "cost",
+    "Lowest latency": "latency",
+    "Lowest fee": "fee",
+    "Most executable depth": "fill",
+}
+
+
+def preset_limit(price, step, buy):
+    if price is None:
+        return None
+    rounding = ROUND_CEILING if buy else ROUND_FLOOR
+    return float(max(step, Decimal(str(price)).quantize(step, rounding=rounding)))
+
+
+def set_price(key, price):
+    if price is not None:
+        st.session_state[key] = price
+
+
+def ticket(url, venues, symbol):
+    fresh = [v for v in venues if v["live"]]
+    side = (
+        st.segmented_control(
+            "Side",
+            ["Buy", "Sell"],
+            default="Buy",
+            key="ticket_side",
+            label_visibility="collapsed",
+        )
+        or "Buy"
+    )
+    unit = symbol.split("-")[0]
+    instrument = LIVE_INSTRUMENTS[symbol]
+    places = instrument.price_places
+    step = float(instrument.price_step)
+    touch = (
+        (
+            min(v["ask"] for v in fresh)
+            if side == "Buy"
+            else max(v["bid"] for v in fresh)
+        )
+        if fresh
+        else None
+    )
+    buy = side == "Buy"
+    at_touch = preset_limit(touch, instrument.price_step, buy)
+    price_key = f"{symbol}_{side}_limit"
+    if st.session_state.get(price_key) is None:
+        st.session_state[price_key] = at_touch
+    review_key = f"review_{symbol}"
+    saved = st.session_state.get(review_key)
+    if saved and saved[0]["side"] != side.lower():
+        st.session_state.pop(review_key)
+    first, second = st.columns(2, gap="small")
+    first.button(
+        "Best ask" if buy else "Best bid",
+        use_container_width=True,
+        disabled=touch is None,
+        key=f"touch_{symbol}_{side}",
+        on_click=set_price,
+        args=(price_key, at_touch),
+    )
+    sweep = touch * (1.001 if buy else 0.999) if touch is not None else None
+    second.button(
+        "+10 bps" if buy else "−10 bps",
+        use_container_width=True,
+        disabled=sweep is None,
+        key=f"sweep_{symbol}_{side}",
+        on_click=set_price,
+        args=(price_key, preset_limit(sweep, instrument.price_step, buy)),
+    )
+
+    with st.form(f"live_order_{symbol}_{side}", enter_to_submit=False, border=False):
+        qty_col, price_col = st.columns(2, gap="small")
+        qty = qty_col.number_input(
+            f"Quantity · {unit}",
+            min_value=0.00000001,
+            max_value=100.0,
+            value=instrument.default_quantity,
+            step=0.001,
+            format="%.8f",
+        )
+        limit = price_col.number_input(
+            "Limit · USD",
+            min_value=step,
+            max_value=10_000_000.0,
+            step=step,
+            format=f"%.{places}f",
+            key=price_key,
+        )
+        policy = st.selectbox("Routing policy", list(POLICIES))
+        book_col, tif_col = st.columns(2, gap="small")
+        book = book_col.selectbox(
+            "Book", ["macro", "hedge", "relative"], format_func=str.title
+        )
+        tif = tif_col.selectbox(
+            "Time in force",
+            ["IOC", "GTC"],
+            help="IOC cancels any remainder. GTC keeps it working.",
+        )
+        review = st.form_submit_button(
+            "Review route", use_container_width=True, type="primary"
+        )
+    if review:
+        st.session_state.pop(review_key, None)
+        st.session_state.pop(f"receipt_{symbol}", None)
+        if limit is None:
+            st.error("Enter a limit price to review the route.")
+        else:
+            order = dict(
+                symbol=symbol,
+                book=book,
+                side=side.lower(),
+                quantity=f"{qty:.8f}",
+                limit=f"{limit:.{places}f}",
+                policy=POLICIES[policy],
+                tif=tif,
+            )
+            try:
+                st.session_state[review_key] = (
+                    order,
+                    get(url, "/preview", order),
+                    uuid4().hex,
+                )
+            except ValueError as exc:
+                st.error(str(exc))
+
+    saved = st.session_state.get(review_key)
+    if saved:
+        order, outcome, request_key = saved
+        review_order(url, symbol, order, outcome, request_key, bool(fresh))
+    receipt = st.session_state.get(f"receipt_{symbol}")
+    if receipt:
+        status = {
+            "0": "Working",
+            "1": "Partially filled",
+            "2": "Filled",
+            "4": "Canceled",
+        }
+        st.success(
+            f"{status[receipt['status']]} · {display(receipt['filled'], 8)} {unit} filled · "
+            f"{display(receipt['leaves'], 8)} working"
+        )
+
+
+def review_order(url, symbol, order, outcome, request_key, fresh):
+    unit = symbol.split("-")[0]
+    plan = outcome["route"]
+    target = Decimal(order["quantity"])
+    fillable = Decimal(plan["filled"])
+    side = order["side"].title()
+    places = LIVE_INSTRUMENTS[symbol].price_places
+    price = display(order["limit"], places)
+    st.html(
+        '<div class="w-review">'
+        f"<strong>{side} {display(target, 8)} {escape(unit)} · {order['tif']}</strong>"
+        f"<span>{escape(order['book'].title())} book · {price} USD limit · "
+        f"{display(fillable, 8)} {escape(unit)} fillable now</span></div>"
+    )
+    costs = [
+        {
+            "Route": ("Selected" if key == "selected" else key.title()),
+            f"Fillable · {unit}": float(result["filled"]),
+            "USD/unit": float(result["all_in_per_unit"])
+            if result["all_in_per_unit"]
+            else None,
+            "Fee · USD": float(result["fee"]),
+        }
+        for key, result in [("selected", plan), *outcome["venues"].items()]
+    ]
+    comparable = [
+        Decimal(row["all_in_per_unit"])
+        for row in outcome["venues"].values()
+        if row["all_in_per_unit"] and Decimal(row["filled"]) == target
+    ]
+    if comparable and fillable == target and plan["all_in_per_unit"]:
+        best = min(comparable) if side == "Buy" else max(comparable)
+        delta = (
+            (Decimal(plan["all_in_per_unit"]) - best)
+            * (1 if side == "Buy" else -1)
+            / best
+            * 10_000
+        )
+        st.caption(f"{delta:+.2f} bps vs best single venue at this size")
+    st.dataframe(
+        costs,
+        hide_index=True,
+        use_container_width=True,
+        height=min(250, 38 + 35 * len(costs)),
+        column_config={
+            f"Fillable · {unit}": st.column_config.NumberColumn(format="%.6f"),
+            "USD/unit": st.column_config.NumberColumn(format=f"$%.{max(4, places)}f"),
+            "Fee · USD": st.column_config.NumberColumn(format="$%.4f"),
+        },
+    )
+    if plan["fills"]:
+        with st.expander("Planned venue fills"):
+            st.dataframe(plan["fills"], hide_index=True, use_container_width=True)
+    if order["tif"] == "IOC" and not fillable:
+        st.caption("No displayed liquidity at the reviewed limit.")
+    elif order["tif"] == "GTC" and fillable < target:
+        st.caption("Unfilled quantity will stay working.")
+    st.button(
+        "Submit reviewed paper order",
+        type="primary",
+        use_container_width=True,
+        key=f"confirm_{symbol}",
+        disabled=order["tif"] == "IOC" and (not fresh or not fillable),
+        on_click=submit,
+        args=(url, symbol, order, request_key),
+    )
+    if error := st.session_state.pop(f"submit_error_{symbol}", None):
+        st.error(error)
+
+
+def submit(url, symbol, order, request_key):
+    try:
+        receipt = get(url, "/orders", order, request_key=request_key)
+    except ValueError as exc:
+        st.session_state[f"submit_error_{symbol}"] = str(exc)
+        return
+    st.session_state[f"receipt_{symbol}"] = receipt
+    st.session_state.pop(f"review_{symbol}", None)
+
+
+def orders(url):
+    try:
+        activity = get(url, "/activity")
+    except ValueError as exc:
+        st.warning(str(exc))
+        return
+    working = activity["working"]
+    transitions = {"0": "New", "4": "Canceled", "5": "Replaced", "F": "Trade"}
+    statuses = {"0": "Working", "1": "Partially filled", "2": "Filled", "4": "Canceled"}
+    st.subheader("Working orders")
+    if working:
+        st.dataframe(
+            [
+                {
+                    "Order": order["order_id"][:8],
+                    "Instrument": order["symbol"],
+                    "Book": order["book"],
+                    "Side": order["side"].title(),
+                    "Limit · USD": float(order["limit"]),
+                    "Filled": float(order["filled"]),
+                    "Leaves": float(order["leaves"]),
+                }
+                for order in working
+            ],
+            hide_index=True,
+            use_container_width=True,
+        )
+        by_id = {order["order_id"]: order for order in working}
+        chosen = st.selectbox(
+            "Manage order",
+            by_id,
+            format_func=lambda key: (
+                f"{by_id[key]['symbol']} · {by_id[key]['side'].title()} · {key[:8]}"
+            ),
+        )
+        order = by_id[chosen]
+        places = LIVE_INSTRUMENTS[order["symbol"]].price_places
+        with st.form(f"working_{chosen}"):
+            quantity = st.number_input(
+                "New total quantity", value=float(order["quantity"]), format="%.8f"
+            )
+            limit = st.number_input(
+                "New limit (USD)", value=float(order["limit"]), format=f"%.{places}f"
+            )
+            replace_order = st.form_submit_button("Amend")
+            cancel_order = st.form_submit_button("Cancel remaining quantity")
+        if replace_order or cancel_order:
+            action = "amend" if replace_order else "cancel"
+            data = (
+                {"quantity": f"{quantity:.8f}", "limit": f"{limit:.{places}f}"}
+                if replace_order
+                else {}
+            )
+            try:
+                get(url, f"/orders/{chosen}/{action}", data)
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                st.rerun(scope="app")
+    else:
+        st.caption("No working orders.")
+    st.subheader("Execution blotter")
+    source = activity["reports"]
+    symbols = sorted({row["55"] for row in source})
+    assets, event = st.columns(2, gap="small")
+    symbol = assets.selectbox(
+        "Instrument", ["All instruments", *symbols], key="blotter_symbol"
+    )
+    kind = event.selectbox(
+        "Event", ["All events", *transitions.values()], key="blotter_event"
+    )
+    rows = [
+        {
+            "UTC time": datetime.fromtimestamp(row["event_ts"] / 1_000_000, UTC),
+            "Order": row["37"],
+            "Book": row["1"],
+            "Instrument": row["55"],
+            "Event": transitions[row["150"]],
+            "Status": statuses[row["39"]],
+            "Venue": row["30"].title() if row["30"] else None,
+            "Last fill": float(row["32"]),
+            "Cumulative fill": float(row["14"]),
+            "Working": float(row["151"]),
+            "Price": float(row["31"]) if row["31"] else None,
+            "Fee (USD)": float(row["fee"]),
+            "Policy": row["policy"],
+            "WS RTT (ms)": row.get("ws_rtt_ms"),
+            "Time in force": "GTC" if row["59"] == "1" else "IOC",
+        }
+        for row in source
+        if (symbol == "All instruments" or row["55"] == symbol)
+        and (kind == "All events" or transitions[row["150"]] == kind)
+    ]
+    if not rows:
+        st.caption("No execution reports match these filters.")
+        return
+    csv_data = StringIO()
+    writer = csv.DictWriter(csv_data, list(rows[0]))
+    writer.writeheader()
+    writer.writerows(rows)
+    st.download_button(
+        "Export execution reports",
+        csv_data.getvalue(),
+        "wedge-executions.csv",
+        "text/csv",
+    )
+    st.dataframe(
+        rows,
+        hide_index=True,
+        use_container_width=True,
+        height=340,
+        column_order=[
+            "UTC time",
+            "Instrument",
+            "Event",
+            "Venue",
+            "Last fill",
+            "Price",
+            "Fee (USD)",
+            "Status",
+            "Book",
+            "Order",
+        ],
+        column_config={
+            "UTC time": st.column_config.DatetimeColumn(
+                format="HH:mm:ss", timezone="UTC"
+            ),
+            "Order": st.column_config.TextColumn(width="small"),
+        },
+    )
+
+
+def pipeline(url):
+    try:
+        data = get(url, "/pipeline")
+    except ValueError as exc:
+        st.warning(str(exc))
+        return
+    incoming, acknowledged, executions = st.columns(3)
+    incoming.metric(
+        "Venue books received", f"{sum(data['received_by_venue'].values()):,}"
+    )
+    acknowledged.metric(
+        "Venue books acknowledged by Kafka", f"{data['venue_books_acked']:,}"
+    )
+    executions.metric(
+        "Committed execution reports", f"{data['execution_reports_committed']:,}"
+    )
+    st.dataframe(
+        [
+            {"Venue": key.title(), "Books received": count}
+            for key, count in data["received_by_venue"].items()
+        ],
+        hide_index=True,
+    )
+    if data["last_watermark_us"] is not None:
+        stamp = datetime.fromtimestamp(data["last_watermark_us"] / 1_000_000, UTC)
+        st.caption(
+            f"Most recent mark watermark acknowledged by Kafka · {stamp:%H:%M:%S.%f} UTC"
+        )
+    if data["execution_paused"]:
+        st.warning("Paper order publication paused.")
