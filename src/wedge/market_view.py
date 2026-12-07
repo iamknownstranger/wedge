@@ -150,7 +150,7 @@ def venues_panel(venues):
                 for v in venues
             ],
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
         )
 
 
@@ -239,7 +239,7 @@ def depth_chart(venues, mid, unit, price_format):
             .encode(x="price:Q")
         )
     st.altair_chart(
-        chart_theme(alt.layer(*layers).properties(height=210)), use_container_width=True
+        chart_theme(alt.layer(*layers).properties(height=210)), width="stretch"
     )
 
 
@@ -306,4 +306,4 @@ def market_chart(venues, symbol, view):
         )
         .properties(height=210)
     )
-    st.altair_chart(chart_theme(chart), use_container_width=True)
+    st.altair_chart(chart_theme(chart), width="stretch")

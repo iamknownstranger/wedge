@@ -94,7 +94,7 @@ def ticket(url, venues, symbol):
     first, second = st.columns(2, gap="small")
     first.button(
         "Best ask" if buy else "Best bid",
-        use_container_width=True,
+        width="stretch",
         disabled=touch is None,
         key=f"touch_{symbol}_{side}",
         on_click=set_price,
@@ -103,7 +103,7 @@ def ticket(url, venues, symbol):
     sweep = touch * (1.001 if buy else 0.999) if touch is not None else None
     second.button(
         "+10 bps" if buy else "−10 bps",
-        use_container_width=True,
+        width="stretch",
         disabled=sweep is None,
         key=f"sweep_{symbol}_{side}",
         on_click=set_price,
@@ -138,9 +138,7 @@ def ticket(url, venues, symbol):
             ["IOC", "GTC"],
             help="IOC cancels any remainder. GTC keeps it working.",
         )
-        review = st.form_submit_button(
-            "Review route", use_container_width=True, type="primary"
-        )
+        review = st.form_submit_button("Review route", width="stretch", type="primary")
     if review:
         st.session_state.pop(review_key, None)
         st.session_state.pop(f"receipt_{symbol}", None)
@@ -225,7 +223,7 @@ def review_order(url, symbol, order, outcome, request_key, fresh):
     st.dataframe(
         costs,
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
         height=min(250, 38 + 35 * len(costs)),
         column_config={
             f"Fillable · {unit}": st.column_config.NumberColumn(format="%.6f"),
@@ -235,7 +233,7 @@ def review_order(url, symbol, order, outcome, request_key, fresh):
     )
     if plan["fills"]:
         with st.expander("Planned venue fills"):
-            st.dataframe(plan["fills"], hide_index=True, use_container_width=True)
+            st.dataframe(plan["fills"], hide_index=True, width="stretch")
     if order["tif"] == "IOC" and not fillable:
         st.caption("No displayed liquidity at the reviewed limit.")
     elif order["tif"] == "GTC" and fillable < target:
@@ -243,7 +241,7 @@ def review_order(url, symbol, order, outcome, request_key, fresh):
     st.button(
         "Submit reviewed paper order",
         type="primary",
-        use_container_width=True,
+        width="stretch",
         key=f"confirm_{symbol}",
         disabled=order["tif"] == "IOC" and (not fresh or not fillable),
         on_click=submit,
@@ -288,7 +286,7 @@ def orders(url):
                 for order in working
             ],
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
         )
         by_id = {order["order_id"]: order for order in working}
         chosen = st.selectbox(
@@ -372,7 +370,7 @@ def orders(url):
     st.dataframe(
         rows,
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
         height=340,
         column_order=[
             "UTC time",

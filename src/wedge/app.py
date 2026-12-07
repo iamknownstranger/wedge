@@ -125,7 +125,7 @@ def show_risk(flight=FLIGHT):
                 )
             ),
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
         )
     with st.container(key="panel_exposure"):
         market_view.heading("Exposure rollups", "USD")
@@ -136,7 +136,7 @@ def show_risk(flight=FLIGHT):
         st.dataframe(
             exact(rollup.filter(pl.col("scope") == (scope or "Desk"))),
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
         )
 
 
