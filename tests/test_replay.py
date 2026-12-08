@@ -84,3 +84,13 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(tape["source"], "synthetic")
         self.assertEqual(len(tape["frames"]), 90)
         self.assertEqual(len(tape["frames"][0]["books"]), 10)
+        for symbol in tape["frames"][0]["books"]:
+            books = [
+                venue_books(frame, symbol, tape["interval_ms"])
+                for frame in tape["frames"]
+            ]
+            crosses = sum(
+                max(row["bid"] for row in rows) > min(row["ask"] for row in rows)
+                for rows in books
+            )
+            self.assertLess(crosses, len(books) // 10, symbol)

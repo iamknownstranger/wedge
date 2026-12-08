@@ -27,8 +27,9 @@ def synthetic(seconds):
             for n, venue in enumerate(VENUES):
                 if venue in instrument.unavailable:
                     continue
-                premium = ((n - 2) * 0.0003 + rng.gauss(0, 0.00012)) * price
+                premium = ((n - 2) * 0.000025 + rng.gauss(0, 0.000016)) * price
                 mid = max(3, round((price + premium) / tick))
+                half_spread = max(1, round(price * 0.000075 / tick))
                 lot = max(0.001, min(50.0, 8000 / price))
                 yield {
                     "instrument": symbol,
@@ -39,7 +40,7 @@ def synthetic(seconds):
                     "bids": [
                         {
                             "price": round(
-                                (mid - 1 - i) * tick, instrument.price_places
+                                (mid - half_spread - i) * tick, instrument.price_places
                             ),
                             "qty": round(lot * rng.uniform(0.2, 1.4), 6),
                         }
@@ -48,7 +49,7 @@ def synthetic(seconds):
                     "asks": [
                         {
                             "price": round(
-                                (mid + 1 + i) * tick, instrument.price_places
+                                (mid + half_spread + i) * tick, instrument.price_places
                             ),
                             "qty": round(lot * rng.uniform(0.2, 1.4), 6),
                         }

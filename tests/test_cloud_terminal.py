@@ -9,6 +9,7 @@ from streamlit.testing.v1 import AppTest
 from cloud.desk import LiveDesk
 from cloud.streams import DydxBooks, VenueStreams, hyperliquid_book
 from cloud.terminal import streams
+from src.wedge.market_view import chart_segments, depth_rows
 from src.wedge.router import Order, Route
 
 SYMBOL = "BTC-USD"
@@ -141,6 +142,24 @@ class StreamTests(unittest.TestCase):
 
 
 class TerminalTests(unittest.TestCase):
+    def test_depth_combines_prices_and_skips_stale_venues(self):
+        venue_books = [
+            book(ask=100, size=2),
+            book(ask=100, size=3, venue="dydx"),
+            book(ask=102, size=4, venue="dydx"),
+            book(ask=101, size=10, live=False),
+        ]
+        asks = [row for row in depth_rows(venue_books) if row["side"] == "Asks"]
+        self.assertEqual(
+            [(row["price"], row["depth"]) for row in asks], [(100, 5), (102, 9)]
+        )
+
+    def test_chart_separates_quote_runs_at_gaps(self):
+        samples = [{"epoch": epoch} for epoch in (0, 2, 6, 14, 15)]
+        self.assertEqual(
+            [row["segment"] for row in chart_segments(samples)], [0, 0, 0, 1, 1]
+        )
+
     def test_live_trade_default_then_replay(self):
         streams.clear()
         with patch("cloud.terminal.VenueStreams") as fake:
@@ -156,6 +175,8 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(app.get("button_group")[0].value, "Trade")
             self.assertEqual(app.get("button_group")[1].value, "Price")
             self.assertIsNone(app.number_input[1].value)
+            self.assertEqual(app.number_input[0].proto.step, 0.00000001)
+            app.number_input[0].set_value(0.0055)
             fake.return_value.snapshot.return_value = (
                 {SYMBOL: [book(revision=2, ask=105)]},
                 {"hyperliquid": 13},
@@ -170,6 +191,7 @@ class TerminalTests(unittest.TestCase):
             (filled,) = desk.router.orders.values()
             self.assertEqual(filled.status, "2")
             self.assertEqual(filled.limit, Decimal(105))
+            self.assertEqual(filled.filled, Decimal("0.0055"))
             app.number_input[1].set_value(98.0)
             next(
                 button for button in app.button if button.label == "Review route"
@@ -181,7 +203,7 @@ class TerminalTests(unittest.TestCase):
                 button for button in app.button if button.label == "Use best ask"
             ).click().run()
             self.assertFalse(app.exception)
-            self.assertIsNone(app.number_input[1].value)
+            self.assertEqual(app.number_input[1].value, 105.0)
             app.get("button_group")[0].set_value("Portfolio").run()
             self.assertFalse(app.exception)
             self.assertTrue(

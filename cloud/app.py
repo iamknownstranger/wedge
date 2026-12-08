@@ -16,12 +16,12 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from cloud.terminal import live_terminal  # noqa: E402
+from cloud.terminal import instrument_price, live_terminal  # noqa: E402
 from src.wedge import market_view  # noqa: E402
 from src.wedge.instruments import LIVE_INSTRUMENTS  # noqa: E402
 from src.wedge.live_view import POLICIES, preset_limit  # noqa: E402
 from src.wedge.replay import MAX_FRAMES, PaperReplay, midpoint, venue_books  # noqa: E402
-from src.wedge.router import Order, Route  # noqa: E402
+from src.wedge.router import SCALE, Order, Route  # noqa: E402
 
 BUNDLED = Path(__file__).with_name("data") / "wedge-replay.json.gz"
 MAX_TAPE_BYTES = 24_000_000
@@ -90,7 +90,7 @@ def show_ticket(desk, index, symbol, venues):
             min_value=0.00000001,
             max_value=100.0,
             value=settings.default_quantity,
-            step=0.001,
+            step=float(SCALE),
             format="%.8f",
         )
         limit = price.number_input(
@@ -178,7 +178,7 @@ def chart(samples, symbol):
                 "ts:T",
                 title="UTC",
                 scale=alt.Scale(type="utc"),
-                axis=alt.Axis(format="%H:%M", tickCount=4),
+                axis=alt.Axis(format="%H:%M:%S", tickCount=4),
             ),
             y=alt.Y(
                 "mid:Q",
@@ -208,12 +208,12 @@ def positions_at(desk, frames, index, interval):
     positions = desk.positions(index, marks)
     return [
         {
-            "Book": book,
-            "Instrument": symbol,
+            "Book": book.title(),
+            "Instrument": symbol.replace("-", "/"),
             "Net quantity": qty,
-            "Realized · USD": realized,
-            "Unrealized · USD": unrealized,
-            "Net exposure · USD": qty * marks[symbol],
+            "Realized · USD": float(realized),
+            "Unrealized · USD": float(unrealized),
+            "Net exposure · USD": float(qty * marks[symbol]),
         }
         for (book, symbol), (qty, realized, unrealized) in sorted(positions.items())
     ]
@@ -300,37 +300,49 @@ def paper_replay():
             chart(prices, symbol)
             market_view.book(venues, symbol)
             market_view.venues_panel(
-                venues, detail="Sampled books", live_label="Sampled"
+                venues, symbol=symbol, detail="Sampled books", live_label="Sampled"
             )
         with ticket.container(key="panel_ticket"):
             show_ticket(desk, index, symbol, venues)
     elif workspace == "Orders":
         market_view.heading("Execution reports", "Paper replay")
-        st.dataframe(
-            [
-                {
-                    "Order": report.order.order_id[:8],
-                    "Frame": report.event_ts + 1,
-                    "Book": report.order.book,
-                    "Instrument": report.order.symbol,
-                    "Event": {"0": "New", "4": "Canceled", "F": "Trade"}[
-                        report.exec_type
-                    ],
-                    "Venue": report.quote.venue.title() if report.quote else "",
-                    "Quantity": report.last_qty,
-                    "USD price": report.quote.price if report.quote else None,
-                }
-                for report in reversed(desk.reports)
-                if report.event_ts <= index
-            ],
-            hide_index=True,
-            width="stretch",
-        )
+        rows = [
+            {
+                "Order": report.order.order_id[:8],
+                "Frame": report.event_ts + 1,
+                "Book": report.order.book.title(),
+                "Instrument": report.order.symbol.replace("-", "/"),
+                "Event": {"0": "New", "4": "Canceled", "F": "Trade"}[report.exec_type],
+                "Venue": report.quote.venue.title() if report.quote else "",
+                "Quantity": report.last_qty,
+                "USD price": instrument_price(report.quote.price, report.order.symbol)
+                if report.quote
+                else "",
+            }
+            for report in reversed(desk.reports)
+            if report.event_ts <= index
+        ]
+        if rows:
+            st.dataframe(rows, hide_index=True, width="stretch")
+        else:
+            st.caption("No orders through this replay frame.")
     elif workspace == "Portfolio":
         market_view.heading("Paper positions", "USD · At selected replay frame")
         rows = positions_at(desk, frames, index, interval)
         if rows:
-            st.dataframe(rows, hide_index=True, width="stretch")
+            st.dataframe(
+                rows,
+                hide_index=True,
+                width="stretch",
+                column_config={
+                    label: st.column_config.NumberColumn(format="dollar")
+                    for label in (
+                        "Realized · USD",
+                        "Unrealized · USD",
+                        "Net exposure · USD",
+                    )
+                },
+            )
         else:
             st.caption("No paper fills through this replay frame.")
     else:

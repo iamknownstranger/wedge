@@ -45,8 +45,14 @@ def quote_strip(venues, symbol, *, feed_label="Venue feeds"):
     spread = (ask - bid) * 10000 / mid if mid is not None else None
     live = sum(v["live"] for v in venues)
     places = LIVE_INSTRUMENTS[symbol].price_places
+    mid_label = "Venue mid" if spread is not None and spread < 0 else "Mid"
     cells = [
-        (symbol.replace("-", "/") + " · MID", display(mid, places), "w-lead", ""),
+        (
+            f"{symbol.replace('-', '/')} · {mid_label}",
+            display(mid, places),
+            "w-lead",
+            "",
+        ),
         ("Best bid", display(bid, places), "", "w-pos"),
         ("Best ask", display(ask, places), "", "w-neg"),
         (
@@ -118,7 +124,7 @@ def book(venues, symbol):
     st.html('<div class="w-depth">' + "".join(both) + "</div>")
 
 
-def venues_panel(venues, *, detail="Public WebSockets", live_label="Live"):
+def venues_panel(venues, *, symbol=None, detail="Public WebSockets", live_label="Live"):
     heading("Venue comparison", detail)
     rows = []
     for v in venues:
@@ -157,6 +163,21 @@ def venues_panel(venues, *, detail="Public WebSockets", live_label="Live"):
             ],
             hide_index=True,
             width="stretch",
+            column_config={
+                **(
+                    {
+                        label: st.column_config.NumberColumn(
+                            format=f"%.{LIVE_INSTRUMENTS[symbol].price_places}f"
+                        )
+                        for label in ("Bid (USD)", "Ask (USD)")
+                    }
+                    if symbol
+                    else {}
+                ),
+                "Spread (bps)": st.column_config.NumberColumn(format="%.3f"),
+                "Feed delay (ms)": st.column_config.NumberColumn(format="%.1f"),
+                "Quote age (ms)": st.column_config.NumberColumn(format="%.1f"),
+            },
         )
 
 
@@ -177,27 +198,26 @@ def chart_theme(chart):
             titleFontSize=10,
             titleFontWeight=500,
         )
-        .configure_legend(
-            labelColor="#b9c9df", titleColor="#b9c9df", orient="top-right"
-        )
+        .configure_legend(labelColor="#b9c9df", titleColor="#b9c9df", orient="top")
     )
 
 
-def depth_chart(venues, mid, unit, price_format):
+def depth_rows(venues):
     rows = []
     for side, label in (("bids", "Bids"), ("asks", "Asks")):
-        cumulative = 0.0
-        for level in ladder_rows(venues, side, 20):
-            cumulative += level["size"]
-            rows.append(
-                {
-                    "price": level["price"],
-                    "depth": cumulative,
-                    "side": label,
-                    "venue": level["venue"],
-                    "size": level["size"],
-                }
-            )
+        sizes = {}
+        for level in ladder_rows(venues, side, None):
+            price = level["price"]
+            sizes[price] = sizes.get(price, 0) + level["size"]
+        cumulative = 0
+        for price, size in list(sizes.items())[:20]:
+            cumulative += size
+            rows.append(dict(price=price, depth=cumulative, side=label, size=size))
+    return rows
+
+
+def depth_chart(venues, mid, unit, price_format):
+    rows = depth_rows(venues)
     if not rows:
         st.info("Waiting for fresh order-book depth.")
         return
@@ -231,7 +251,6 @@ def depth_chart(venues, mid, unit, price_format):
                 order=alt.Order("price:Q", sort=direction),
                 tooltip=[
                     "side:N",
-                    "venue:N",
                     alt.Tooltip("price:Q", format=price_format),
                     alt.Tooltip("size:Q", format=".5f"),
                     alt.Tooltip("depth:Q", format=".5f"),
@@ -249,21 +268,38 @@ def depth_chart(venues, mid, unit, price_format):
     )
 
 
-def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
-    bid, ask, mid = top_quotes(venues)
-    history = st.session_state.setdefault(history_key, {})
-    samples = history.setdefault(symbol, deque(maxlen=900))
+def remember_quotes(markets, history_key):
     now = time()
-    if mid is not None and (not samples or now - samples[-1]["epoch"] >= 1.7):
-        samples.append(
-            {
-                "epoch": now,
-                "ts": datetime.fromtimestamp(now, UTC).isoformat(),
-                "Midpoint": mid,
-                "Best bid": bid,
-                "Best ask": ask,
-            }
-        )
+    history = st.session_state.setdefault(history_key, {})
+    for symbol, venues in markets.items():
+        bid, ask, mid = top_quotes(venues)
+        samples = history.setdefault(symbol, deque(maxlen=900))
+        if mid is not None and (not samples or now - samples[-1]["epoch"] >= 1.7):
+            samples.append(
+                {
+                    "epoch": now,
+                    "ts": datetime.fromtimestamp(now, UTC).isoformat(),
+                    "Midpoint": mid,
+                    "Best bid": bid,
+                    "Best ask": ask,
+                }
+            )
+    return history
+
+
+def chart_segments(samples):
+    segment = 0
+    last = None
+    for sample in samples:
+        if last is not None and sample["epoch"] - last > 5:
+            segment += 1
+        yield dict(sample, segment=segment)
+        last = sample["epoch"]
+
+
+def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
+    _, _, mid = top_quotes(venues)
+    samples = remember_quotes({symbol: venues}, history_key)[symbol]
     unit = symbol.split("-")[0]
     price_format = f",.{LIVE_INSTRUMENTS[symbol].price_places}f"
     if view == "Depth":
@@ -273,16 +309,14 @@ def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
         )
         depth_chart(venues, mid, unit, price_format)
         return
-    if len(samples) < 2:
-        st.info(
-            "Collecting quotes for this session. The chart starts after two updates."
-        )
+    if not samples:
+        st.info("Waiting for fresh quotes.")
         return
-    quotes = alt.Chart(alt.Data(values=list(samples))).transform_fold(
+    quotes = alt.Chart(alt.Data(values=list(chart_segments(samples)))).transform_fold(
         ["Midpoint", "Best bid", "Best ask"], as_=["Quote", "Price"]
     )
     chart = (
-        quotes.mark_line(strokeWidth=1.7)
+        quotes.mark_line(strokeWidth=1.7, point=alt.OverlayMarkDef(size=8))
         .encode(
             x=alt.X(
                 "ts:T",
@@ -296,9 +330,13 @@ def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
                 scale=alt.Scale(zero=False),
                 axis=alt.Axis(format=price_format, tickCount=5),
             ),
+            detail="segment:N",
             color=alt.Color(
                 "Quote:N",
                 title=None,
+                legend=alt.Legend(
+                    labelExpr="datum.label === 'Midpoint' ? 'Reference mid' : datum.label"
+                ),
                 scale=alt.Scale(
                     domain=["Midpoint", "Best bid", "Best ask"],
                     range=["#a4bbff", "#62e3bc", "#ff8596"],

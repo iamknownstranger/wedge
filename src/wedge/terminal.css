@@ -28,6 +28,18 @@ div[class*="st-key-panel_"] [data-testid="stVerticalBlock"]{gap:.65rem}
 .st-key-cloud_trade_layout div:is(.st-key-panel_market,.st-key-panel_ticket){
   padding:.85rem
 }
+.st-key-cloud_trade_layout [data-testid="stHorizontalBlock"]:has(.st-key-panel_market):has(.st-key-panel_ticket)
+> [data-testid="stColumn"]{
+  display:flex;flex-direction:column;align-self:stretch
+}
+.st-key-cloud_trade_layout [data-testid="stColumn"]
+> [data-testid="stVerticalBlock"]:has(> [data-testid="stLayoutWrapper"] > :is(.st-key-panel_market,.st-key-panel_ticket)),
+.st-key-cloud_trade_layout [data-testid="stLayoutWrapper"]:has(> :is(.st-key-panel_market,.st-key-panel_ticket)){
+  display:flex;flex-direction:column;flex:1;min-width:0
+}
+.st-key-cloud_trade_layout [data-testid="stLayoutWrapper"] > :is(.st-key-panel_market,.st-key-panel_ticket){
+  flex:1;min-width:0
+}
 .st-key-cloud_ticket_actions button{
   font-size:.875rem;line-height:1.2;height:2.3rem;min-height:2.3rem;
   padding-inline:.3rem;white-space:nowrap
