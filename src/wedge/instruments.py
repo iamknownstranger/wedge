@@ -27,3 +27,19 @@ LIVE_INSTRUMENTS = {
     "AVAX-USD": Instrument(4, 2.0),
     "BCH-USD": Instrument(3, 0.5, frozenset({"bitfinex"})),
 }
+
+
+VENUES = {
+    "kraken": "Kraken",
+    "coinbase": "Coinbase",
+    "bitstamp": "Bitstamp",
+    "bitfinex": "Bitfinex",
+    "gemini": "Gemini",
+}
+DEFAULT_FEES = {
+    "kraken": 40,
+    "coinbase": 60,
+    "bitstamp": 40,
+    "bitfinex": 20,
+    "gemini": 40,
+}

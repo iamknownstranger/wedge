@@ -23,24 +23,10 @@ from src.ingestion.kafka_producer import KafkaPublisher
 
 from .benchmark import reference_setup
 from .feeds import Feed, publish_reference
-from .instruments import LIVE_INSTRUMENTS
+from .instruments import DEFAULT_FEES, LIVE_INSTRUMENTS, VENUES
 from .router import SCALE, Order, Quote, Route, Router
 from .scenario import BOOKS
 
-VENUES = {
-    "kraken": "Kraken",
-    "coinbase": "Coinbase",
-    "bitstamp": "Bitstamp",
-    "bitfinex": "Bitfinex",
-    "gemini": "Gemini",
-}
-DEFAULT_FEES = {
-    "kraken": 40,
-    "coinbase": 60,
-    "bitstamp": 40,
-    "bitfinex": 20,
-    "gemini": 40,
-}
 BOOK_IDS = frozenset(row[0] for row in BOOKS)
 FRESH_NS = 5_000_000_000
 RECENT_REQUEST_LIMIT = 4096

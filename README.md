@@ -44,6 +44,33 @@ flowchart LR
   SQL --> EOD["Iceberg UTC session close"]
 ```
 
+## Streamlit Community Cloud
+
+Deploy repository `iamknownstranger/wedge`, branch `main`, entrypoint `cloud/app.py`, with Python 3.12. Grant Community Cloud access to this private repository when prompted. No secrets are required. The entrypoint's `cloud/requirements.txt` installs the dashboard dependencies independently of the full Wedge environment. [Community Cloud deployment guide](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)
+
+The hosted edition uses a bundled synthetic 15-minute tape for ten USD spot instruments. It keeps 90 sampled frames at 10-second intervals and up to five displayed levels per side. Visitors can scrub the tape, compare simulated routing across venues, submit paper IOC orders, and inspect executions and average-cost P&L. Orders and positions live in the visitor's Streamlit session. The deployment runs without Kafka, PostgreSQL, Tundra, or IglooDB.
+
+For a local preview using only the cloud requirements, run from the repository root.
+
+```sh
+python3.12 -m venv .venv-cloud
+.venv-cloud/bin/python -m pip install -r cloud/requirements.txt
+.venv-cloud/bin/streamlit run cloud/app.py
+```
+
+### Roll a replay tape
+
+Running `.venv/bin/python -m scripts.roll_replay` regenerates the deterministic synthetic fixture. An installation with the full Python dependencies can also roll retained Kafka books for authorized use. The exporter seeks by broker timestamp, keeps the latest fresh quote per symbol and venue at each bucket end, and writes a gzip tape. It reads only the venue books topic and leaves the source offsets and data in place.
+
+```sh
+.venv/bin/python -m scripts.roll_replay --broker 127.0.0.1:9092 \
+  --topic wedge-desk_live-venue_books --seconds 60 --bucket-seconds 5 \
+  --output .wedge/private-replay.json.gz
+WEDGE_REPLAY_PATH=.wedge/private-replay.json.gz .venv/bin/streamlit run cloud/app.py
+```
+
+The repository bundles synthetic data for the hosted showcase. Keep private captures outside `cloud/data/` and share captured or derived market data only where the venue terms or your license permit it. [Coinbase market-data terms](https://www.coinbase.com/legal/market_data) · [Gemini market-data agreement](https://www.gemini.com/legal/market-data-agreement)
+
 ## Run Wedge locally
 
 Use Python 3.11–3.13, uv, Rust 1.96, a C build toolchain, and Docker Compose. For GCC 15, export `CFLAGS=-std=gnu17` before building. You can also point Wedge at an existing Kafka-compatible broker and a development PostgreSQL instance.

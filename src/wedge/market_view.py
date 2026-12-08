@@ -40,7 +40,7 @@ def top_quotes(venues):
     return bid, ask, (bid + ask) / 2
 
 
-def quote_strip(venues, symbol):
+def quote_strip(venues, symbol, *, feed_label="Venue feeds"):
     bid, ask, mid = top_quotes(venues)
     spread = (ask - bid) * 10000 / mid if mid is not None else None
     live = sum(v["live"] for v in venues)
@@ -60,8 +60,10 @@ def quote_strip(venues, symbol):
             "w-warn" if spread is not None and spread < 0 else "",
         ),
         (
-            "Venue feeds",
-            f"{live}/{len(venues)} live",
+            feed_label,
+            f"{live}/{len(venues)} live"
+            if feed_label == "Venue feeds"
+            else f"{live} available",
             "",
             "w-pos" if live else "w-warn",
         ),
@@ -114,11 +116,13 @@ def book(venues, symbol):
     st.html('<div class="w-depth">' + "".join(both) + "</div>")
 
 
-def venues_panel(venues):
-    heading("Venue comparison", "Public WebSockets")
+def venues_panel(venues, *, detail="Public WebSockets", live_label="Live"):
+    heading("Venue comparison", detail)
     rows = []
     for v in venues:
-        status = "Live" if v["live"] else "Stale" if v["bid"] is not None else "Waiting"
+        status = (
+            live_label if v["live"] else "Stale" if v["bid"] is not None else "Waiting"
+        )
         state_color = "w-pos" if v["live"] else "w-warn"
         rows.append(
             (
@@ -133,7 +137,7 @@ def venues_panel(venues):
         table(
             ["Venue", "Status", "RTT ms", "Fee bps", "Updates/s"],
             rows,
-            "Live exchange comparison",
+            "Venue comparison",
         )
     )
     with st.expander("Quote and feed detail"):

@@ -24,6 +24,24 @@ jobs:
           uv export --locked --no-dev --no-emit-project --format requirements-txt --output-file "$RUNNER_TEMP/wedge-audit.txt" --quiet
           uv run --locked pip-audit --require-hashes -r "$RUNNER_TEMP/wedge-audit.txt"
 
+  cloud:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+      - run: uv venv
+      - run: uv pip install -r cloud/requirements.txt
+      - run: .venv/bin/python -m unittest tests.test_replay -v
+      - run: |
+          .venv/bin/python - <<'PY'
+          from streamlit.testing.v1 import AppTest
+          app = AppTest.from_file("cloud/app.py", default_timeout=15).run()
+          assert not app.exception, [exception.message for exception in app.exception]
+          assert any(button.label == "Review route" for button in app.button)
+          PY
+
   rust:
     runs-on: ubuntu-latest
     env:
