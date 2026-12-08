@@ -34,9 +34,7 @@ class NativePaper:
             return
         finished = [o for o in self.state.orders.values() if not o.leaves]
         for order in finished[:32]:
-            self.state.orders.pop(order.order_id, None)
-            self.state.plans.pop(order.order_id, None)
-            self.state.arrival_marks.pop(order.order_id, None)
+            self.state.prune_completed(order.order_id)
 
     def snapshot(self, market, *, bots=False):
         now = time_ns()

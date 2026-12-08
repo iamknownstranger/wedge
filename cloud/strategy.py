@@ -67,9 +67,7 @@ class BotFloor:
             orders = [o for o in desk.orders.values() if o.book == book]
             completed = [o for o in orders if not o.leaves]
             for order in completed[:-12]:
-                desk.orders.pop(order.order_id)
-                desk.plans.pop(order.order_id, None)
-                desk.arrival_marks.pop(order.order_id, None)
+                desk.prune_completed(order.order_id)
             working = [o for o in orders if o.leaves]
             if book == "mm_passive":
                 for order in working:

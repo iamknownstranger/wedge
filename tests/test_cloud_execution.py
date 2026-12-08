@@ -6,6 +6,7 @@ from cloud.algo import Algo, Execution
 from cloud.desk import LiveDesk
 from cloud.pretrade import Mode
 from cloud.pump import ExecutionPump
+from cloud.strategy import BotFloor
 from cloud.streams import trade_ticks
 from src.wedge.router import Order, Route
 
@@ -201,6 +202,50 @@ class ExecutionTests(unittest.TestCase):
         self.books(book(3, size=3, venue="kraken"), step=0.01)
         self.books(book(4, size=1, venue="kraken"), step=0.01)
         self.assertEqual(self.desk.orders["passive"].filled, 1)
+
+    def test_bot_prunes_filled_passive_parent_before_reconnect(self):
+        tick = book(bid=98, trade_feed=True, connection=1)
+        self.books(tick)
+        self.desk.submit(order("passive", limit=99, tif="POST_ONLY", book="mm_passive"))
+        self.books(tick, step=0.01)
+        old_child = self.desk.children[-1]
+        self.assertEqual(old_child.status, "Resting")
+
+        trade = (1, self.clock() + 1_000, -1, D(99), D(1))
+        self.books(dict(tick, trades=[trade]), step=0.02)
+        self.assertEqual(self.desk.orders["passive"].status, "2")
+        self.assertNotIn("passive", self.desk.active)
+
+        for index in range(12):
+            self.desk.submit(order(f"completed-{index}", limit=97, book="mm_passive"))
+        BotFloor().tick(self.desk)
+        self.assertNotIn("passive", self.desk.orders)
+        self.books(dict(tick, revision=2, connection=2), step=0.02)
+        self.assertEqual(old_child.status, "Filled")
+        self.assertEqual(len(self.fills()), 1)
+        self.assertTrue(self.desk.active.keys() <= self.desk.orders.keys())
+
+    def test_refresh_repairs_an_orphan_already_in_session(self):
+        for connection in (1, 2):
+            with self.subTest(reconnect=connection == 2):
+                clock = Clock()
+                desk = make_desk(clock)
+                tick = book(bid=98, connection=1)
+                desk.synchronize({SYMBOL: [tick]})
+                desk.submit(order("orphan", limit=98, tif="GTC"))
+                clock.step(0.01)
+                desk.synchronize({SYMBOL: [tick]})
+                child = desk.children[-1]
+                self.assertEqual(child.status, "Resting")
+                desk.orders.pop("orphan")
+
+                clock.step(0.02)
+                desk.synchronize(
+                    {SYMBOL: [dict(tick, revision=2, connection=connection)]}
+                )
+                self.assertNotIn("orphan", desk.active)
+                self.assertEqual(child.status, "Canceled")
+                self.assertFalse(any(report.quote for report in desk.reports))
 
     def test_twap_and_fee_tiers(self):
         self.desk = make_desk(

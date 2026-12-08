@@ -129,6 +129,9 @@ class LiveDesk:
         self.arrival_marks = {}
 
     def synchronize(self, markets, *, partial=False):
+        # Older sessions can retain children whose parent has already aged out.
+        for order_id in self.active.keys() - self.orders.keys():
+            self.prune_completed(order_id)
         previous = self.live
         self.live = previous.copy() if partial else {}
         deltas, prints = {}, {}
@@ -411,6 +414,18 @@ class LiveDesk:
         self.record(order, "0")
         self.advance()
         return self.orders[order.order_id]
+
+    def prune_completed(self, order_id):
+        """Remove a terminal parent and its working indexes. Keep the audit history."""
+        order = self.orders.get(order_id)
+        if order is not None and order.leaves:
+            raise ValueError("A working parent cannot be pruned.")
+        for child in self.active.pop(order_id, ()):
+            if child.status in {"In flight", "Resting"}:
+                child.status = "Canceled"
+        self.plans.pop(order_id, None)
+        self.arrival_marks.pop(order_id, None)
+        self.orders.pop(order_id, None)
 
     def amend(self, order_id, quantity, limit):
         prior = self.orders[order_id]
@@ -764,8 +779,9 @@ class LiveDesk:
         now = self.clock()
         if deltas is not None:
             self.match_passive(deltas, prints, now)
-        for order_id, start in tuple(self.orders.items()):
-            if not start.leaves:
+        for order_id, order in tuple(self.orders.items()):
+            if not order.leaves:
+                self.active.pop(order_id, None)
                 continue
             plan = self.plans[order_id]
             spec = plan.execution
@@ -777,10 +793,6 @@ class LiveDesk:
                 continue
             children = self.active[order_id]
             children[:] = [c for c in children if c.status in {"In flight", "Resting"}]
-            order = self.orders[order_id]
-            if not order.leaves:
-                self.active.pop(order_id, None)
-                continue
             if not children and self.live.get(order.symbol):
                 qty = plan.target(order, now, self.volume[order.symbol])
                 if qty:
