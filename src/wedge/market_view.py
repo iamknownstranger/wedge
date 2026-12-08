@@ -26,10 +26,25 @@ def table(headers, rows, label):
     return f'<table class="w-table" aria-label="{escape(label)}"><thead><tr>{columns}</tr></thead><tbody>{body}</tbody></table>'
 
 
-def top_quotes(venues):
-    fresh = [
+VENUE_COLORS = {
+    "Kraken": "#c3a7ff",
+    "Coinbase": "#8eafff",
+    "Bitstamp": "#78e1ad",
+    "Bitfinex": "#eccb73",
+    "Gemini": "#7fdded",
+    "Hyperliquid": "#78e1ad",
+    "dYdX": "#c3a7ff",
+}
+
+
+def fresh_venues(venues):
+    return [
         v for v in venues if v["live"] and v["bid"] is not None and v["ask"] is not None
     ]
+
+
+def top_quotes(venues):
+    fresh = fresh_venues(venues)
     if not fresh:
         return None, None, None
     bid = max(v["bid"] for v in fresh)
@@ -45,10 +60,20 @@ def quote_strip(venues, symbol, *, feed_label="Venue feeds"):
     spread = (ask - bid) * 10000 / mid if mid is not None else None
     live = sum(v["live"] for v in venues)
     places = LIVE_INSTRUMENTS[symbol].price_places
-    mid_label = "Venue mid" if spread is not None and spread < 0 else "Mid"
+    crossed = spread is not None and spread < 0
+    mid_label = f"{symbol.replace('-', '/')} · {'Venue mid' if crossed else 'Mid'}"
+    fresh = sorted(fresh_venues(venues), key=lambda venue: venue["age_ms"])
+    bid_venue = next((venue["name"] for venue in fresh if venue["bid"] == bid), "")
+    ask_venue = next((venue["name"] for venue in fresh if venue["ask"] == ask), "")
+    sources = {
+        "Best bid": bid_venue,
+        "Best ask": ask_venue,
+    }
+    if crossed:
+        sources[mid_label] = fresh[0]["name"]
     cells = [
         (
-            f"{symbol.replace('-', '/')} · {mid_label}",
+            mid_label,
             display(mid, places),
             "w-lead",
             "",
@@ -74,11 +99,15 @@ def quote_strip(venues, symbol, *, feed_label="Venue feeds"):
             "w-pos" if live else "w-warn",
         ),
     ]
-    body = "".join(
-        f'<div class="{block}"><span class="w-label">{escape(label)}</span>'
-        f'<span class="w-value {color}">{escape(value)}</span></div>'
-        for label, value, block, color in cells
-    )
+    blocks = []
+    for label, value, block, color in cells:
+        source = sources.get(label)
+        venue = f'<span class="w-source">{escape(source)}</span>' if source else ""
+        blocks.append(
+            f'<div class="{block}"><span class="w-label">{escape(label)}</span>'
+            f'<span class="w-value {color}">{escape(value)}</span>{venue}</div>'
+        )
+    body = "".join(blocks)
     st.html(f'<div class="w-market">{body}</div>')
 
 
@@ -95,16 +124,11 @@ def ladder_rows(venues, side, count):
 
 
 def venue_label(name):
-    tag = {
-        "Kraken": "w-k",
-        "Coinbase": "w-c",
-        "Bitstamp": "w-s",
-        "Bitfinex": "w-f",
-        "Gemini": "w-g",
-        "Hyperliquid": "w-s",
-        "dYdX": "w-k",
-    }.get(name, "")
-    return f'<span class="w-venue"><i class="w-dot {tag}"></i>{escape(name)}</span>'
+    color = VENUE_COLORS.get(name, "#a8bad1")
+    return (
+        f'<span class="w-venue"><i class="w-dot" style="color:{color}"></i>'
+        f"{escape(name)}</span>"
+    )
 
 
 def book(venues, symbol):
@@ -272,16 +296,22 @@ def remember_quotes(markets, history_key):
     now = time()
     history = st.session_state.setdefault(history_key, {})
     for symbol, venues in markets.items():
-        bid, ask, mid = top_quotes(venues)
+        fresh = fresh_venues(venues)
         samples = history.setdefault(symbol, deque(maxlen=900))
-        if mid is not None and (not samples or now - samples[-1]["epoch"] >= 1.7):
+        has_quote_update = fresh or (samples and samples[-1].get("venues"))
+        if has_quote_update and (not samples or now - samples[-1]["epoch"] >= 1.7):
             samples.append(
                 {
                     "epoch": now,
                     "ts": datetime.fromtimestamp(now, UTC).isoformat(),
-                    "Midpoint": mid,
-                    "Best bid": bid,
-                    "Best ask": ask,
+                    "venues": [
+                        {
+                            "venue": venue["name"],
+                            "bid": venue["bid"],
+                            "ask": venue["ask"],
+                        }
+                        for venue in fresh
+                    ],
                 }
             )
     return history
@@ -297,11 +327,31 @@ def chart_segments(samples):
         last = sample["epoch"]
 
 
+def venue_price_rows(samples):
+    previous = {}
+    for index, sample in enumerate(chart_segments(samples)):
+        for quote in sample.get("venues", ()):
+            venue = quote["venue"]
+            global_segment = sample["segment"]
+            prior_index, prior_global, segment = previous.get(venue, (-1, 0, 0))
+            if prior_index != index - 1 or prior_global != global_segment:
+                segment += 1
+            previous[venue] = index, global_segment, segment
+            yield {
+                **quote,
+                "ts": sample["ts"],
+                "time_utc": sample["ts"][11:19],
+                "mid": (quote["bid"] + quote["ask"]) / 2,
+                "segment": segment,
+            }
+
+
 def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
     _, _, mid = top_quotes(venues)
     samples = remember_quotes({symbol: venues}, history_key)[symbol]
     unit = symbol.split("-")[0]
-    price_format = f",.{LIVE_INSTRUMENTS[symbol].price_places}f"
+    places = LIVE_INSTRUMENTS[symbol].price_places
+    price_format = f",.{places}f"
     if view == "Depth":
         st.html(
             '<div class="w-legend"><span class="w-pos"><i class="w-dot"></i>Bids</span>'
@@ -309,14 +359,14 @@ def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
         )
         depth_chart(venues, mid, unit, price_format)
         return
-    if not samples:
+    rows = list(venue_price_rows(samples))
+    if not rows:
         st.info("Waiting for fresh quotes.")
         return
-    quotes = alt.Chart(alt.Data(values=list(chart_segments(samples)))).transform_fold(
-        ["Midpoint", "Best bid", "Best ask"], as_=["Quote", "Price"]
-    )
+    names = sorted({row["venue"] for row in rows})
     chart = (
-        quotes.mark_line(strokeWidth=1.7, point=alt.OverlayMarkDef(size=8))
+        alt.Chart(alt.Data(values=rows))
+        .mark_line(strokeWidth=1.55, point=alt.OverlayMarkDef(size=7))
         .encode(
             x=alt.X(
                 "ts:T",
@@ -325,27 +375,34 @@ def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
                 axis=alt.Axis(format="%H:%M:%S", tickCount=4),
             ),
             y=alt.Y(
-                "Price:Q",
-                title="Price · USD",
+                "mid:Q",
+                title="Venue midpoint · USD",
                 scale=alt.Scale(zero=False),
                 axis=alt.Axis(format=price_format, tickCount=5),
             ),
             detail="segment:N",
             color=alt.Color(
-                "Quote:N",
+                "venue:N",
                 title=None,
                 legend=alt.Legend(
-                    labelExpr="datum.label === 'Midpoint' ? 'Reference mid' : datum.label"
+                    labelFontSize=10,
+                    symbolType="stroke",
+                    symbolSize=65,
+                    symbolStrokeWidth=2,
+                    columnPadding=8,
+                    offset=5,
                 ),
                 scale=alt.Scale(
-                    domain=["Midpoint", "Best bid", "Best ask"],
-                    range=["#a4bbff", "#62e3bc", "#ff8596"],
+                    domain=names,
+                    range=[VENUE_COLORS.get(name, "#a8bad1") for name in names],
                 ),
             ),
             tooltip=[
-                alt.Tooltip("ts:T", format="%H:%M:%S", title="Time"),
-                "Quote:N",
-                alt.Tooltip("Price:Q", format=price_format),
+                alt.Tooltip("venue:N", title="Venue"),
+                alt.Tooltip("time_utc:N", title="Time (UTC)"),
+                alt.Tooltip("mid:Q", format=f",.{places + 1}f", title="Midpoint"),
+                alt.Tooltip("bid:Q", format=price_format, title="Bid"),
+                alt.Tooltip("ask:Q", format=price_format, title="Ask"),
             ],
         )
         .properties(height=210)

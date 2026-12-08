@@ -59,6 +59,7 @@ div[class*="st-key-panel_"] [data-testid="stVerticalBlock"]{gap:.65rem}
 .w-market .w-lead{background:#17253a}
 .w-label{display:block;color:var(--muted);font-size:.69rem;line-height:1.2;white-space:nowrap}
 .w-value{display:block;margin-top:.38rem;font-size:1.1rem;font-weight:700;letter-spacing:-.035em;white-space:nowrap;font-variant-numeric:tabular-nums}
+.w-source{display:block;margin-top:.25rem;color:var(--muted);font-size:.67rem;line-height:1.15}
 .w-lead .w-value{font-size:1.24rem}
 .w-pos{color:var(--mint)}.w-neg{color:var(--rose)}.w-warn{color:var(--amber)}.w-muted{color:var(--muted)}
 .w-title{display:flex;justify-content:space-between;align-items:baseline;gap:.5rem}
@@ -73,7 +74,6 @@ div[class*="st-key-panel_"] [data-testid="stVerticalBlock"]{gap:.65rem}
 .w-table tr:last-child td{border-bottom:0}
 .w-venue{display:inline-flex;align-items:center;gap:.34rem;font-weight:650}
 .w-venue .w-dot{width:.36rem;height:.36rem}
-.w-k{color:#c3a7ff}.w-c{color:#8eafff}.w-s{color:#78e1ad}.w-f{color:#eccb73}.w-g{color:#7fdded}
 .w-legend{display:flex;gap:.8rem;color:var(--muted);font-size:.7rem}
 .w-legend span{display:inline-flex;align-items:center;gap:.3rem}
 .w-depth{display:grid;grid-template-columns:1fr 1fr;gap:.9rem}

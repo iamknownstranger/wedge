@@ -9,7 +9,7 @@ from streamlit.testing.v1 import AppTest
 from cloud.desk import LiveDesk
 from cloud.streams import DydxBooks, VenueStreams, hyperliquid_book
 from cloud.terminal import streams
-from src.wedge.market_view import chart_segments, depth_rows
+from src.wedge.market_view import chart_segments, depth_rows, venue_price_rows
 from src.wedge.router import Order, Route
 
 SYMBOL = "BTC-USD"
@@ -159,6 +159,24 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(
             [row["segment"] for row in chart_segments(samples)], [0, 0, 0, 1, 1]
         )
+
+    def test_chart_keeps_midpoints_and_gaps_independent_by_venue(self):
+        hyperliquid = {"venue": "Hyperliquid", "bid": 100, "ask": 102}
+        dydx = {"venue": "dYdX", "bid": 103, "ask": 104}
+        samples = [
+            {"epoch": epoch, "ts": f"2026-12-08T06:00:0{epoch}+00:00", "venues": venues}
+            for epoch, venues in enumerate(
+                ([hyperliquid, dydx], [dydx], [hyperliquid, dydx])
+            )
+        ]
+        rows = list(venue_price_rows(samples))
+        first, last = [row for row in rows if row["venue"] == "Hyperliquid"]
+        self.assertEqual(first["mid"], 101)
+        self.assertEqual(first["time_utc"], "06:00:00")
+        self.assertNotEqual(first["segment"], last["segment"])
+        continuous = [row for row in rows if row["venue"] == "dYdX"]
+        self.assertEqual(continuous[0]["mid"], 103.5)
+        self.assertEqual(len({row["segment"] for row in continuous}), 1)
 
     def test_live_trade_default_then_replay(self):
         streams.clear()
