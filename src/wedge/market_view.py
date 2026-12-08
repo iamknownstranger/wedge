@@ -10,6 +10,7 @@ import streamlit as st
 
 from .instruments import LIVE_INSTRUMENTS
 from .live_view import display
+from .presentation import bps_label, latency_label, rate_label, symbol_label, venue_name
 
 
 def heading(title, detail=""):
@@ -23,7 +24,10 @@ def table(headers, rows, label):
     body = "".join(
         "<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in rows
     )
-    return f'<table class="w-table" aria-label="{escape(label)}"><thead><tr>{columns}</tr></thead><tbody>{body}</tbody></table>'
+    return (
+        f'<div class="w-table-scroll"><table class="w-table" aria-label="{escape(label)}">'
+        f"<thead><tr>{columns}</tr></thead><tbody>{body}</tbody></table></div>"
+    )
 
 
 VENUE_COLORS = {
@@ -65,7 +69,7 @@ def quote_strip(venues, symbol, *, feed_label="Venue feeds"):
     live = sum(v["live"] for v in venues)
     places = LIVE_INSTRUMENTS[symbol].price_places
     crossed = spread is not None and spread < 0
-    mid_label = f"{symbol.replace('-', '/')} · {'Venue mid' if crossed else 'Mid'}"
+    mid_label = f"{symbol_label(symbol)} · {'Venue mid' if crossed else 'Mid'}"
     fresh = sorted(fresh_venues(venues), key=lambda venue: venue["age_ms"])
     bid_venue = next((venue["name"] for venue in fresh if venue["bid"] == bid), "")
     ask_venue = next((venue["name"] for venue in fresh if venue["ask"] == ask), "")
@@ -86,11 +90,7 @@ def quote_strip(venues, symbol, *, feed_label="Venue feeds"):
         ("Best ask", display(ask, places), "", "w-neg"),
         (
             "Spread",
-            "Crossed"
-            if spread is not None and spread < 0
-            else f"{display(spread, 3)} bps"
-            if spread is not None
-            else "—",
+            f"Crossed ({bps_label(spread)})" if crossed else bps_label(spread),
             "",
             "w-warn" if spread is not None and spread < 0 else "",
         ),
@@ -107,9 +107,12 @@ def quote_strip(venues, symbol, *, feed_label="Venue feeds"):
     for label, value, block, color in cells:
         source = sources.get(label)
         venue = f'<span class="w-source">{escape(source)}</span>' if source else ""
+        value_class = f"w-value {color}"
+        if label == "Spread":
+            value_class += " w-spread"
         blocks.append(
             f'<div class="{block}"><span class="w-label">{escape(label)}</span>'
-            f'<span class="w-value {color}">{escape(value)}</span>{venue}</div>'
+            f'<span class="{value_class}">{escape(value)}</span>{venue}</div>'
         )
     body = "".join(blocks)
     st.html(f'<div class="w-market">{body}</div>')
@@ -128,6 +131,7 @@ def ladder_rows(venues, side, count):
 
 
 def venue_label(name):
+    name = venue_name(name)
     color = VENUE_COLORS.get(name, "#a8bad1")
     return (
         f'<span class="w-venue"><i class="w-dot" style="color:{color}"></i>'
@@ -152,36 +156,61 @@ def book(venues, symbol):
     st.html('<div class="w-depth">' + "".join(both) + "</div>")
 
 
+def feed_status(row):
+    return row.get("feed_state") or (
+        "Live" if row["live"] else "Stale" if row["bid"] is not None else "Waiting"
+    )
+
+
+def websocket_rtt(row):
+    if row.get("feed_transport") == "https":
+        return "HTTPS only"
+    status = feed_status(row)
+    if status in {"Reconnecting", "Connecting"}:
+        return "—"
+    if row.get("rtt_ms") is not None:
+        return latency_label(row["rtt_ms"])
+    if row.get("feed_transport") == "websocket":
+        return "Awaiting pong"
+    return "Not reported"
+
+
 def venues_panel(venues, *, symbol=None, detail="Public WebSockets", live_label="Live"):
     heading("Venue comparison", detail)
     rows = []
     for v in venues:
-        status = (
-            live_label if v["live"] else "Stale" if v["bid"] is not None else "Waiting"
-        )
+        status = live_label if v["live"] else feed_status(v)
         state_color = "w-pos" if v["live"] else "w-warn"
         rows.append(
             (
                 venue_label(v["name"]),
-                f'<span class="{state_color}">{status}</span>',
-                display(v["rtt_ms"], 0),
-                display(v["fee_bps"], 1),
-                display(v["updates_per_s"], 1),
+                f'<span class="{state_color}">{escape(status)}</span>',
+                websocket_rtt(v),
+                bps_label(v["fee_bps"]),
+                rate_label(v["updates_per_s"]),
             )
         )
     st.html(
         table(
-            ["Venue", "Status", "RTT ms", "Fee bps", "Updates/s"],
+            ["Venue", "Status", "WS RTT", "Taker fee", "Updates"],
             rows,
             "Venue comparison",
         )
     )
     with st.expander("Quote and feed detail"):
         has_https = any("request_ms" in venue for venue in venues)
+        if has_https:
+            st.caption("HTTPS feeds report request time instead of WebSocket RTT.")
+        if any(venue.get("venue") == "lighter" for venue in venues):
+            st.caption(
+                "Lighter uses WebSocket ping/pong for RTT. Awaiting pong means no measurement has arrived yet."
+            )
         st.dataframe(
             [
                 {
-                    "Venue": v["name"],
+                    "Venue": venue_name(v["name"]),
+                    "Feed status": live_label if v["live"] else feed_status(v),
+                    "WS RTT": websocket_rtt(v),
                     "Bid (USD)": v["bid"],
                     "Ask (USD)": v["ask"],
                     "Spread (bps)": v["spread_bps"],
@@ -206,7 +235,7 @@ def venues_panel(venues, *, symbol=None, detail="Public WebSockets", live_label=
                     if symbol
                     else {}
                 ),
-                "Spread (bps)": st.column_config.NumberColumn(format="%.3f"),
+                "Spread (bps)": st.column_config.NumberColumn(format="%.2f"),
                 "Feed delay (ms)": st.column_config.NumberColumn(format="%.1f"),
                 "Quote age (ms)": st.column_config.NumberColumn(format="%.1f"),
                 "HTTPS request (ms)": st.column_config.NumberColumn(format="%.1f"),
@@ -461,3 +490,32 @@ def persona_label(persona):
         "CRO / Risk Manager": "Risk Manager",
         "Desk Ops / SRE": "Desk Ops / SRE",
     }[persona]
+
+
+def workspace_selector(workspaces):
+    with st.container(
+        key="desk_nav",
+        horizontal=True,
+        horizontal_alignment="distribute",
+        vertical_alignment="center",
+        gap="small",
+    ):
+        tabs = st.container(key="desk_tabs", width="content")
+        picker = st.container(key="desk_view_picker", width=158)
+        persona = picker.selectbox(
+            "Desk persona",
+            tuple(workspaces),
+            label_visibility="collapsed",
+            format_func=persona_label,
+            key="desk_persona",
+        )
+        workspaces = workspaces[persona]
+        return (
+            tabs.segmented_control(
+                "Workspace",
+                workspaces,
+                default=workspaces[0],
+                label_visibility="collapsed",
+            )
+            or workspaces[0]
+        )

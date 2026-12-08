@@ -8,6 +8,14 @@ import streamlit as st
 from cloud.pretrade import HIERARCHY, PM_BY_BOOK
 from cloud.strategy import BOT_BOOKS, performance
 from src.wedge import market_view
+from src.wedge.presentation import (
+    bps_label,
+    percent_label,
+    rate_label,
+    symbol_label,
+    usd_label,
+    venue_name,
+)
 
 ZERO = Decimal(0)
 
@@ -34,11 +42,12 @@ def rollups(positions):
 
 
 def stress(positions, symbol, shock):
-    selected = [row for row in positions if symbol == "All" or row["symbol"] == symbol]
-    return sum((row["net"] * shock for row in selected), ZERO), sum(
-        (abs(row["net"] * (1 + shock if row in selected else 1)) for row in positions),
-        ZERO,
-    )
+    pnl = gross = ZERO
+    for row in positions:
+        change = row["net"] * shock if symbol in {"All", row["symbol"]} else ZERO
+        pnl += change
+        gross += abs(row["net"] + change)
+    return pnl, gross
 
 
 def venue_inventory(desk):
@@ -49,8 +58,8 @@ def venue_inventory(desk):
         [
             {
                 "Book": book,
-                "Instrument": symbol,
-                "Venue": venue,
+                "Instrument": symbol_label(symbol),
+                "Venue": venue_name(venue),
                 "Net quantity": str(qty),
             }
             for (book, symbol, venue), qty in sorted(desk.inventory.items())
@@ -74,7 +83,7 @@ def risk_officer(desk):
             ratio = row["gross"] / rules.gross_usd
             st.progress(
                 float(min(1, ratio)),
-                text=f"{row['name']} gross utilization · {ratio:.1%}",
+                text=f"{row['name']} gross utilization · {percent_label(ratio)}",
             )
     market_view.heading("Stress matrix", "Instantaneous price shocks · USD")
     symbols = ["All", *sorted({row["symbol"] for row in positions})]
@@ -82,10 +91,10 @@ def risk_officer(desk):
     st.dataframe(
         [
             {
-                "Instrument": symbol,
-                "Shock": f"{shock:+.0%}",
-                "P&L move": str(pnl),
-                "Stressed gross": str(gross),
+                "Instrument": symbol_label(symbol),
+                "Shock": percent_label(shock, signed=True),
+                "P&L move": usd_label(pnl),
+                "Stressed gross": usd_label(gross),
             }
             for symbol in symbols
             for shock in shocks
@@ -98,7 +107,7 @@ def risk_officer(desk):
     events = [
         {
             "Book": event.order.book,
-            "Instrument": event.order.symbol,
+            "Instrument": symbol_label(event.order.symbol),
             "Order": event.order.order_id[:8],
             "Reason": event.reason,
         }
@@ -124,33 +133,80 @@ def quant(desk, floor):
     marks = {row["book"]: row["realized"] + row["unrealized"] for row in desk.risk()[1]}
     st.dataframe(performance(desk, (marks,)), hide_index=True, width="stretch")
     if desk.tca:
-        st.dataframe(list(desk.tca)[-30:][::-1], hide_index=True, width="stretch")
+        st.dataframe(
+            [
+                {
+                    "Book": row["book"],
+                    "Instrument": symbol_label(row["symbol"]),
+                    "Venue": venue_name(row["venue"]),
+                    "Size": str(row["qty"]),
+                    "Fee": usd_label(row["fee"]),
+                    "Shortfall": usd_label(row["shortfall_usd"]),
+                    "30s markout": bps_label(row.get("markout_30s_bps")),
+                }
+                for row in list(desk.tca)[-30:][::-1]
+            ],
+            hide_index=True,
+            width="stretch",
+        )
 
 
 def copilot(desk):
     market_view.heading("Desk Copilot", "Read-only · Decimal calculations")
     positions, _ = desk.risk()
-    question = st.selectbox(
+    analysis, filter_, parameter = st.columns([1.4, 1, 1], gap="small")
+    question = analysis.selectbox(
         "Analysis", ("Drawdown attribution", "Venue markouts", "Firm stress")
     )
+    if question in {"Firm stress", "Drawdown attribution"}:
+        symbol = filter_.selectbox(
+            "Instrument", ["All", *sorted(desk.marks)], format_func=symbol_label
+        )
     if question == "Firm stress":
-        symbol = st.selectbox("Instrument", ["All", *sorted(desk.marks)])
-        pct = st.number_input("Price shock · %", -100, 100, -12)
-        pnl, gross = stress(positions, symbol, Decimal(pct) / 100)
-        st.write(f"Marked P&L change {pnl:,.2f} USD · stressed gross {gross:,.2f} USD")
+        pct = parameter.number_input("Price shock · %", -100, 100, -12)
+        shock = Decimal(pct) / 100
+        pnl, gross = stress(positions, symbol, shock)
+        result, exposure = st.columns(2, gap="small")
+        result.metric("Marked P&L change", usd_label(pnl))
+        exposure.metric("Stressed firm gross", usd_label(gross))
+        symbols = sorted({row["symbol"] for row in positions})
+        if symbols:
+            st.dataframe(
+                [
+                    {
+                        "Instrument": symbol_label(asset),
+                        "Applied shock": percent_label(applied, signed=True),
+                        "P&L move": usd_label(change),
+                        "Stressed gross": usd_label(stressed),
+                    }
+                    for asset in symbols
+                    for applied in [shock if symbol in {"All", asset} else ZERO]
+                    for change, stressed in [
+                        stress(
+                            [row for row in positions if row["symbol"] == asset],
+                            asset,
+                            applied,
+                        )
+                    ]
+                ],
+                hide_index=True,
+                width="stretch",
+            )
     elif question == "Drawdown attribution":
-        symbol = st.selectbox("Instrument", ["All", *sorted(desk.marks)])
         rows = sorted(
             (row for row in positions if symbol in {"All", row["symbol"]}),
             key=lambda row: row["realized"] + row["unrealized"],
         )
+        if not rows:
+            st.info("No marked positions for this selection.")
+            return
         st.dataframe(
             [
                 {
                     "PM": PM_BY_BOOK[row["book"]],
                     "Book": row["book"],
-                    "Instrument": row["symbol"],
-                    "Marked P&L · USD": str(row["realized"] + row["unrealized"]),
+                    "Instrument": symbol_label(row["symbol"]),
+                    "Marked P&L": usd_label(row["realized"] + row["unrealized"]),
                 }
                 for row in rows
             ],
@@ -158,7 +214,7 @@ def copilot(desk):
             width="stretch",
         )
     else:
-        book = st.selectbox("Book", tuple(PM_BY_BOOK), index=len(PM_BY_BOOK) - 1)
+        book = filter_.selectbox("Book", tuple(PM_BY_BOOK), index=len(PM_BY_BOOK) - 1)
         lines = [row for row in desk.tca if row["book"] == book][-20:]
         venues = defaultdict(list)
         for line in lines:
@@ -170,9 +226,9 @@ def copilot(desk):
             st.dataframe(
                 [
                     {
-                        "Venue": venue,
+                        "Venue": venue_name(venue),
                         "Sample": len(values),
-                        "Mean 30s markout · bps": str(sum(values) / len(values)),
+                        "Mean 30s markout": bps_label(sum(values) / len(values)),
                     }
                     for venue, values in sorted(venues.items())
                 ],
@@ -186,12 +242,12 @@ def ops(desk, markets):
     st.dataframe(
         [
             {
-                "Instrument": symbol,
-                "Venue": row["name"],
-                "Fresh": row["live"],
-                "RTT · ms": row["rtt_ms"],
+                "Instrument": symbol_label(symbol),
+                "Venue": venue_name(row["name"]),
+                "Feed status": market_view.feed_status(row),
+                "WS RTT": market_view.websocket_rtt(row),
                 "Sequence gaps": row.get("sequence_gaps"),
-                "Rate · updates/s": row["updates_per_s"],
+                "Updates": rate_label(row["updates_per_s"]),
             }
             for symbol, rows in markets.items()
             for row in rows
@@ -201,12 +257,12 @@ def ops(desk, markets):
     )
     venues = sorted({row["venue"] for rows in markets.values() for row in rows})
     if venues:
-        venue = st.selectbox("Chaos target", venues)
+        venue = st.selectbox("Chaos target", venues, format_func=venue_name)
         if st.button("Simulate venue outage · 15 seconds"):
             desk.feed_faults[venue] = desk.clock() + 15_000_000
             desk.synchronize(markets)
         if desk.feed_faults.get(venue, 0) > desk.clock():
-            st.warning(f"{venue} is isolated from this paper desk.")
+            st.warning(f"{venue_name(venue)} is isolated from this paper desk.")
             if st.button("Restore venue"):
                 desk.feed_faults.pop(venue, None)
                 desk.synchronize(markets)
@@ -218,7 +274,7 @@ def internal_crosses(desk):
     sells = [o for o in desk.orders.values() if o.side == -1 and o.leaves]
     rows = [
         {
-            "Instrument": buy.symbol,
+            "Instrument": symbol_label(buy.symbol),
             "Buying book": buy.book,
             "Selling book": sell.book,
             "Crossable quantity": str(min(buy.leaves, sell.leaves)),

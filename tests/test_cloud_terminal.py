@@ -16,7 +16,22 @@ from cloud.streams import (
     poll_book,
 )
 from cloud.terminal import streams
-from src.wedge.market_view import chart_segments, depth_rows, quote_price_rows
+from src.wedge.market_view import (
+    chart_segments,
+    depth_rows,
+    feed_status,
+    quote_price_rows,
+    quote_strip,
+    websocket_rtt,
+)
+from src.wedge.presentation import (
+    bps_label,
+    latency_label,
+    percent_label,
+    rate_label,
+    symbol_label,
+    venue_name,
+)
 from tests.test_cloud_execution import SYMBOL, Clock, book, make_desk
 
 
@@ -99,6 +114,31 @@ class StreamTests(unittest.TestCase):
         self.assertIsNone(row["rtt_ms"])
         self.assertEqual(row["request_ms"], request_ms)
         self.assertEqual(counts, {"aevo": 1})
+        self.assertEqual(websocket_rtt(row), "HTTPS only")
+        self.assertEqual(feed_status(row), "Live")
+
+    def test_lighter_missing_rtt_distinguishes_pong_from_retry(self):
+        publisher = VenueStreams(("lighter",))
+        tick = (
+            SYMBOL,
+            ([(Decimal(99), Decimal(1))], [(Decimal(100), Decimal(1))]),
+            None,
+        )
+        publisher.connected.add("lighter")
+        publisher.record("lighter", tick, None)
+        with patch("cloud.streams.threading.Thread"):
+            (live,) = publisher.snapshot()[0][SYMBOL]
+            self.assertEqual(feed_status(live), "Live")
+            self.assertEqual(websocket_rtt(live), "Awaiting pong")
+            publisher.record("lighter", tick, 104.37)
+            (measured,) = publisher.snapshot()[0][SYMBOL]
+            self.assertEqual(websocket_rtt(measured), "104.4 ms")
+            publisher.connected.clear()
+            publisher.failed_feeds.add("lighter")
+            (retrying,) = publisher.snapshot()[0][SYMBOL]
+            self.assertFalse(retrying["live"])
+            self.assertEqual(feed_status(retrying), "Reconnecting")
+            self.assertEqual(websocket_rtt(retrying), "—")
 
     def test_dydx_snapshot_then_delta_removes_top_level(self):
         books = DydxBooks()
@@ -152,6 +192,21 @@ class StreamTests(unittest.TestCase):
 
 
 class TerminalTests(unittest.TestCase):
+    def test_render_labels_and_cross_magnitude(self):
+        self.assertEqual(symbol_label("btc-usd"), "BTC/USD")
+        self.assertEqual(venue_name("dydx"), "dYdX")
+        self.assertEqual(percent_label(Decimal("0.667")), "66.7%")
+        self.assertEqual(rate_label(31.5), "31.5/s")
+        self.assertEqual(latency_label(104.37), "104.4 ms")
+        self.assertEqual(bps_label(Decimal("3.675")), "3.68 bps")
+        with patch("src.wedge.market_view.st.html") as html:
+            quote_strip(
+                [book(ask=100), book(bid=100.042, ask=101, venue="dydx")], SYMBOL
+            )
+            rendered = html.call_args.args[0]
+            self.assertIn("BTC/USD", rendered)
+            self.assertIn("Crossed (-4.22 bps)", rendered)
+
     def test_depth_combines_prices_and_skips_stale_venues(self):
         venue_books = [
             book(ask=100, size=2),
@@ -267,6 +322,20 @@ class TerminalTests(unittest.TestCase):
             ).click().run()
             self.assertFalse(app.exception)
             self.assertEqual(app.number_input[1].value, 105.0)
+            ticket_side = next(
+                widget
+                for widget in app.get("button_group")
+                if widget.key == "ticket_side"
+            )
+            ticket_side.set_value("Sell").run()
+            next(
+                button for button in app.button if button.label == "Use best bid"
+            ).click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.number_input[1].value, 99.0)
+            self.assertEqual(
+                app.session_state[f"live_order_False_{SYMBOL}_Sell_price"], 99.0
+            )
             app.get("button_group")[0].set_value("Orders").run()
             self.assertFalse(app.exception)
             self.assertTrue(

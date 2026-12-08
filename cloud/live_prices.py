@@ -128,6 +128,7 @@ def read_authorized_depth(url, token):
                         venue=venue,
                         name=VENUES[venue],
                         live=True,
+                        feed_transport=row.get("feed_transport"),
                         bid=bid,
                         ask=ask,
                         age_ms=age,

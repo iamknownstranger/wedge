@@ -196,11 +196,22 @@ class Market:
                 if event_ms is not None
                 else None
             )
+            live = self.fresh(symbol, venue, now_ns)
+            if self.outages.get(venue, 0) > now_ns:
+                feed_state = "Isolated"
+            elif live:
+                feed_state = "Live"
+            elif (symbol, venue) in self.disconnected:
+                feed_state = "Reconnecting"
+            else:
+                feed_state = "Stale" if tick else "Connecting"
             rows.append(
                 {
                     "venue": venue,
                     "name": label,
-                    "live": self.fresh(symbol, venue, now_ns),
+                    "live": live,
+                    "feed_state": feed_state,
+                    "feed_transport": "websocket",
                     "age_ms": receipt_age,
                     "event_lag_ms": lag_ms,
                     "rtt_ms": tick.get("ws_rtt_ms") if tick else None,
@@ -1211,6 +1222,7 @@ def make_app(desk, export_token=None, export_venues=(), access=None):
                 "spread_bps",
                 "updates_per_s",
                 "event_lag_ms",
+                "feed_transport",
             )
             markets = {
                 symbol: [

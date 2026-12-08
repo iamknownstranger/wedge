@@ -28,6 +28,13 @@ from cloud.streams import FEEDS, SYMBOLS, VenueStreams
 from src.wedge import market_view
 from src.wedge.instruments import LIVE_INSTRUMENTS, VENUES
 from src.wedge.live_view import POLICIES, preset_limit
+from src.wedge.presentation import (
+    latency_label,
+    percent_label,
+    rate_label,
+    symbol_label,
+    venue_name,
+)
 from src.wedge.router import SCALE, Order, Route
 
 BOOKS = tuple(PM_BY_BOOK)
@@ -94,11 +101,11 @@ def use_best_price(spot_settings, symbol, price_key, buy):
 
 @st.fragment(run_every=0.5)
 def order_ticket(symbol, spot_settings):
-    desk, _, _ = refresh_desk(spot_settings)
+    desk, markets, _ = refresh_desk(spot_settings)
     mode = desk.gateway.modes.get("global", Mode.NORMAL)
     if mode != Mode.NORMAL:
         st.warning(f"Desk risk mode · {mode.name.replace('_', ' ')}")
-    market_view.heading("Order ticket", symbol.replace("-", "/"))
+    market_view.heading("Order ticket", symbol_label(symbol))
     settings = LIVE_INSTRUMENTS[symbol]
     unit = symbol.split("-")[0]
     with st.container(key="cloud_ticket_actions"):
@@ -119,8 +126,10 @@ def order_ticket(symbol, spot_settings):
     buy = side == "Buy"
     scope = spot_settings is not None, symbol, side
     prefix = f"live_order_{scope[0]}_{symbol}_{side}"
+    bid, ask, _ = market_view.top_quotes(markets.get(symbol, []))
     best.button(
         "Use best ask" if buy else "Use best bid",
+        disabled=(ask if buy else bid) is None,
         on_click=use_best_price,
         args=(spot_settings, symbol, f"{prefix}_price", buy),
         width="stretch",
@@ -302,6 +311,14 @@ def instrument_price(value, symbol, extra_places=0):
     return market_view.display(value, places + extra_places)
 
 
+def risk_scope_label(scope):
+    kind, separator, value = scope.partition(":")
+    if separator:
+        label = symbol_label(value) if kind == "symbol" else venue_name(value)
+        return f"{kind.title()} · {label}"
+    return "Firm" if scope == "global" else scope
+
+
 def risk_controls(desk, *, quick=False):
     with st.expander("Pre-trade risk and kill switches", expanded=True):
         st.caption(
@@ -318,9 +335,7 @@ def risk_controls(desk, *, quick=False):
         scope = scopes.selectbox(
             "Scope",
             choices,
-            format_func=lambda value: (
-                "Firm" if value == "global" else value.replace(":", " · ")
-            ),
+            format_func=risk_scope_label,
         )
         current = desk.gateway.modes.get(scope, Mode.NORMAL)
         modes.caption(f"Current · {current.name.replace('_', ' ').title()}")
@@ -387,12 +402,12 @@ def orders(desk):
                 "Order": order.order_id[:8],
                 "Book": order.book.title(),
                 "PM": HIERARCHY[order.book][2],
-                "Instrument": order.symbol.replace("-", "/"),
+                "Instrument": symbol_label(order.symbol),
                 "Side": "Buy" if order.side == 1 else "Sell",
                 "State": STATUS[order.status],
                 "Quantity": float(order.quantity),
                 "Filled": float(order.filled),
-                "Fill progress · %": float(order.filled / order.quantity * 100)
+                "Fill progress": percent_label(order.filled / order.quantity)
                 if order.quantity.is_finite() and order.quantity > 0
                 else None,
                 "Leaves": float(order.leaves),
@@ -447,7 +462,7 @@ def orders(desk):
                     "State": child.status,
                     "Quantity": float(child.quantity),
                     "Filled": float(child.filled),
-                    "Modeled delay · ms": child.delay_us / 1000,
+                    "Modeled delay": latency_label(child.delay_us / 1000),
                     "Queue ahead": float(child.ahead)
                     if child.status == "Resting"
                     else None,
@@ -523,7 +538,7 @@ def portfolio(desk):
                     label: (
                         row[key].title()
                         if key == "book"
-                        else row[key].replace("-", "/")
+                        else symbol_label(row[key])
                         if key == "symbol"
                         else instrument_price(row[key], row["symbol"], extra_places=1)
                         if key == "mark"
@@ -547,10 +562,6 @@ def portfolio(desk):
         st.warning("Some positions use the last available mark.")
 
 
-def venue_name(venue):
-    return FEEDS[venue][0] if venue in FEEDS else VENUES[venue]
-
-
 def pipeline(desk, markets, counts):
     market_view.heading(
         "Live data pipeline", "Venue feeds → L2 books → Router → Book risk"
@@ -561,14 +572,14 @@ def pipeline(desk, markets, counts):
         rates[venue] = rates.get(venue, 0) + row["updates_per_s"]
     incoming, rate, reports = st.columns(3)
     incoming.metric("Book updates received", f"{sum(counts.values()):,}")
-    rate.metric("Book updates / second", f"{sum(rates.values()):,.1f}")
+    rate.metric("Book updates / second", rate_label(sum(rates.values())))
     reports.metric("Session execution reports", f"{desk.report_count:,}")
     st.dataframe(
         [
             {
                 "Venue": venue_name(venue),
                 "Book updates": count,
-                "Updates/s · 60s": rates.get(venue, 0),
+                "Updates · 60s": rate_label(rates.get(venue, 0)),
             }
             for venue, count in counts.items()
         ],
@@ -576,7 +587,6 @@ def pipeline(desk, markets, counts):
         width="stretch",
         column_config={
             "Book updates": st.column_config.NumberColumn(format="localized"),
-            "Updates/s · 60s": st.column_config.NumberColumn(format="%.1f"),
         },
     )
     st.caption(
@@ -708,7 +718,7 @@ def live_terminal(workspace):
         symbol = instrument.selectbox(
             "Instrument",
             symbols,
-            format_func=lambda value: value.replace("-", "/"),
+            format_func=symbol_label,
             label_visibility="collapsed",
             key=f"trade_symbol_picker_{spot}",
         )
@@ -720,6 +730,7 @@ def live_terminal(workspace):
                         ["Price", "Depth"],
                         default="Price",
                         label_visibility="collapsed",
+                        key="trade_chart_switch",
                     )
                     or "Price"
                 )

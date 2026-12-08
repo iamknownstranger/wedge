@@ -7,6 +7,10 @@
 [data-testid="stMainBlockContainer"]{max-width:1540px;padding:1.65rem 2.15rem 3rem}
 .st-key-desk_nav{border-bottom:1px solid var(--line);padding-bottom:.6rem}
 .st-key-desk_nav button{white-space:nowrap}
+.st-key-desk_nav .st-key-desk_tabs{max-width:100%;min-width:0}
+.st-key-desk_tabs [role="radiogroup"],.st-key-desk_tabs [role="group"]{flex-wrap:wrap;row-gap:.3rem}
+.st-key-desk_nav [data-testid="stLayoutWrapper"]:has(> .st-key-desk_view_picker){margin-inline-start:auto}
+.w-value.w-spread{white-space:normal;line-height:1.12}
 .st-key-desk_persona [role="group"]{height:2rem}
 .st-key-desk_persona [role="combobox"]{height:100%;padding-block:0;font-size:1rem}
 .st-key-desk_persona [role="group"] button{height:100%;min-height:0}
@@ -68,6 +72,7 @@ div[class*="st-key-panel_"] [data-testid="stVerticalBlock"]{gap:.65rem}
 .w-title{display:flex;justify-content:space-between;align-items:baseline;gap:.5rem}
 .w-title h2{font-size:1rem!important;padding:0;margin:0;letter-spacing:-.02em}
 .w-title span{font-size:.69rem;color:var(--muted);text-align:right}
+.w-table-scroll{width:100%;min-width:0;overflow-x:auto}
 .w-table{border-collapse:collapse;width:100%;table-layout:auto;font-variant-numeric:tabular-nums;color:var(--text)}
 .w-table th,.w-table td{padding:.42rem .28rem;white-space:nowrap;text-align:right;font-size:.76rem}
 .w-table th:first-child,.w-table td:first-child{text-align:left;padding-left:0}
@@ -94,6 +99,13 @@ div[class*="st-key-panel_"] [data-testid="stVerticalBlock"]{gap:.65rem}
 }
 @media(max-width:610px){
   [data-testid="stMainBlockContainer"]{padding:1.2rem .7rem 2rem}
+  .w-brand{flex-wrap:wrap;gap:.55rem}
+  .w-logo{flex:none}
+  .st-key-desk_nav [data-testid="stLayoutWrapper"]:has(> .st-key-desk_tabs){flex-basis:100%;min-width:0}
+  .st-key-desk_tabs button,.st-key-trade_chart_switch button{padding-inline:.5rem}
+  .st-key-trade_chart_switch [role="radiogroup"]{flex-wrap:wrap}
+  .st-key-panel_market .stVegaLiteChart{max-width:100%;overflow-x:auto}
+  .w-depth{grid-template-columns:repeat(2,minmax(0,1fr))}
   .w-market{grid-template-columns:repeat(3,minmax(0,1fr))}
   .w-market > div{padding:.5rem; border-bottom:1px solid var(--line)}
   .w-market .w-lead{grid-column:span 2}.w-market > div:nth-child(2){border-right:0}

@@ -21,6 +21,7 @@ from cloud.terminal import instrument_price, live_terminal  # noqa: E402
 from src.wedge import market_view  # noqa: E402
 from src.wedge.instruments import LIVE_INSTRUMENTS  # noqa: E402
 from src.wedge.live_view import POLICIES, preset_limit  # noqa: E402
+from src.wedge.presentation import symbol_label, venue_name  # noqa: E402
 from src.wedge.replay import MAX_FRAMES, PaperReplay, midpoint, venue_books  # noqa: E402
 from src.wedge.router import SCALE, Order, Route  # noqa: E402
 
@@ -210,7 +211,7 @@ def positions_at(desk, frames, index, interval):
     return [
         {
             "Book": book.title(),
-            "Instrument": symbol.replace("-", "/"),
+            "Instrument": symbol_label(symbol),
             "Net quantity": qty,
             "Realized · USD": float(realized),
             "Unrealized · USD": float(unrealized),
@@ -283,7 +284,7 @@ def paper_replay(*, strategy=False):
         symbol = st.selectbox(
             "Instrument",
             list(LIVE_INSTRUMENTS),
-            format_func=lambda value: value.replace("-", "/"),
+            format_func=symbol_label,
         )
         venues = venue_books(frame, symbol, interval)
         market_view.quote_strip(venues, symbol, feed_label="Sampled venues")
@@ -315,9 +316,9 @@ def paper_replay(*, strategy=False):
                 "Order": report.order.order_id[:8],
                 "Frame": report.event_ts + 1,
                 "Book": report.order.book.title(),
-                "Instrument": report.order.symbol.replace("-", "/"),
+                "Instrument": symbol_label(report.order.symbol),
                 "Event": {"0": "New", "4": "Canceled", "F": "Trade"}[report.exec_type],
-                "Venue": report.quote.venue.title() if report.quote else "",
+                "Venue": venue_name(report.quote.venue) if report.quote else "",
                 "Quantity": report.last_qty,
                 "USD price": instrument_price(report.quote.price, report.order.symbol)
                 if report.quote
@@ -382,27 +383,7 @@ def main():
         "CRO / Risk Manager": ["Risk", "Portfolio", "Copilot"],
         "Desk Ops / SRE": ["Operations", "Venues", "Pipeline"],
     }
-    with st.container(key="desk_nav"):
-        navigation, role = st.columns([4, 1], gap="small", vertical_alignment="center")
-        with role, st.container(horizontal=True, horizontal_alignment="right"):
-            persona = st.selectbox(
-                "Desk persona",
-                tuple(workspaces),
-                label_visibility="collapsed",
-                width=158,
-                format_func=market_view.persona_label,
-                key="desk_persona",
-            )
-        choices = workspaces[persona]
-        workspace = (
-            navigation.segmented_control(
-                "Workspace",
-                choices,
-                default=choices[0],
-                label_visibility="collapsed",
-            )
-            or choices[0]
-        )
+    workspace = market_view.workspace_selector(workspaces)
     if workspace in {"Replay", "Replay sandbox"}:
         paper_replay(strategy=workspace == "Replay sandbox")
     else:

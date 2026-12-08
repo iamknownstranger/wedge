@@ -14,6 +14,13 @@ from adbc_driver_manager import Error
 from src.wedge import live_view, market_view
 from src.wedge.copilot import exact_stress
 from src.wedge.instruments import LIVE_INSTRUMENTS
+from src.wedge.presentation import (
+    latency_label,
+    rate_label,
+    symbol_label,
+    usd_label,
+    venue_name,
+)
 
 st.set_page_config(page_title="Wedge · Trading desk", layout="wide")
 st.html(Path(__file__).with_name("terminal.css"))
@@ -112,7 +119,7 @@ def show_risk(flight=FLIGHT):
         market_view.heading("Positions", "USD")
         st.dataframe(
             exact(
-                positions.rename(
+                positions.with_columns(pl.col("symbol").str.replace("-", "/")).rename(
                     {
                         "book_id": "Book",
                         "symbol": "Instrument",
@@ -158,16 +165,16 @@ def terminal() -> None:
     volume.metric("Market ticks", f"{counts.get('ticks', 0):,}")
     fills.metric("Venue fills", f"{counts.get('fills', 0):,}")
     throughput.metric(
-        "Market ticks / s", f"{progress.get('tick_rows_per_second', 0):,.0f}"
+        "Market ticks", rate_label(progress.get("tick_rows_per_second", 0))
     )
-    latency.metric("Mark-to-query p99", f"{timing['p99']:.1f} ms" if timing else "—")
+    latency.metric("Mark-to-query p99", latency_label(timing.get("p99")))
 
     market, execution, risk = st.tabs(["Market", "Execution", "Portfolio risk"])
     with market:
         book = read_json(root / "market.json", [])
         symbols = sorted({row["symbol"] for row in book})
         if symbols:
-            symbol = st.selectbox("Instrument", symbols)
+            symbol = st.selectbox("Instrument", symbols, format_func=symbol_label)
             bid, ask = st.columns(2)
             for column, side, label in ((bid, -1, "Bids"), (ask, 1, "Asks")):
                 with column:
@@ -210,7 +217,7 @@ def terminal() -> None:
                 {
                     "Order": row["37"],
                     "Book": row["1"],
-                    "Instrument": row["55"],
+                    "Instrument": symbol_label(row["55"]),
                     "Event": {"0": "New", "4": "Cancel", "5": "Replace", "F": "Trade"}[
                         row["150"]
                     ],
@@ -269,27 +276,14 @@ available = {
     "cro": ("CRO / Risk Manager",),
     "ops": ("Desk Ops / SRE",),
 }.get(role, tuple(DESKS))
-with st.container(key="desk_nav"):
-    navigation, picker = st.columns([4, 1], gap="small", vertical_alignment="center")
-    with picker, st.container(horizontal=True, horizontal_alignment="right"):
-        persona = st.selectbox(
-            "Desk persona",
-            available,
-            label_visibility="collapsed",
-            width=158,
-            format_func=market_view.persona_label,
-            key="desk_persona",
-        )
-    screens = [name for name in DESKS[persona] if role != "pm" or name != "Benchmark"]
-    workspace = (
-        navigation.segmented_control(
-            "Workspace",
-            screens,
-            default=screens[0],
-            label_visibility="collapsed",
-        )
-        or screens[0]
-    )
+workspace = market_view.workspace_selector(
+    {
+        persona: [
+            name for name in DESKS[persona] if role != "pm" or name != "Benchmark"
+        ]
+        for persona in available
+    }
+)
 
 
 @st.cache_data(ttl=1, show_spinner=False)
@@ -348,7 +342,7 @@ def select_instrument(container, key):
         choices,
         key=key,
         label_visibility="collapsed",
-        format_func=lambda value: value.replace("-", "/"),
+        format_func=symbol_label,
     )
 
 
@@ -370,7 +364,7 @@ if workspace == "Trade":
         )
         live_market(symbol, view)
     with order.container(key="panel_ticket"):
-        market_view.heading("Order ticket", symbol.replace("-", "/"))
+        market_view.heading("Order ticket", symbol_label(symbol))
         try:
             identity = current_identity()
             live_view.ticket(
@@ -393,7 +387,7 @@ elif workspace == "Venues":
             st.warning(str(exc))
             return
         with st.container(key=f"panel_venue_{symbol}"):
-            market_view.heading(symbol.replace("-", "/"), "Spot liquidity")
+            market_view.heading(symbol_label(symbol), "Spot liquidity")
             market_view.venues_panel(venues)
 
     exchanges()
@@ -404,8 +398,10 @@ elif workspace == "Orders":
 elif workspace == "Portfolio":
     if role == "pm":
         try:
+            rows = live_view.get(LIVE_HTTP, "/risk/read/positions")
             st.dataframe(
-                live_view.get(LIVE_HTTP, "/risk/read/positions"), hide_index=True
+                [dict(row, symbol=symbol_label(row["symbol"])) for row in rows],
+                hide_index=True,
             )
         except ValueError as exc:
             st.warning(str(exc))
@@ -419,19 +415,27 @@ elif workspace in {"Risk", "Copilot"}:
     except ValueError as exc:
         st.warning(str(exc))
     else:
-        st.dataframe(rows, hide_index=True, width="stretch")
         if workspace == "Copilot":
-            symbol = st.selectbox(
-                "Instrument", ["All", *sorted({row["symbol"] for row in rows})]
+            asset, scenario = st.columns(2, gap="small")
+            symbol = asset.selectbox(
+                "Instrument",
+                ["All", *sorted({row["symbol"] for row in rows})],
+                format_func=symbol_label,
             )
-            shock = st.number_input("Price shock · %", -100, 100, -12)
+            shock = scenario.number_input("Price shock · %", -100, 100, -12)
             pnl, gross, incomplete = exact_stress(rows, symbol, Decimal(shock) / 100)
-            st.write(
-                f"Marked P&L change {pnl:,.2f} USD · stressed firm gross {gross:,.2f} USD"
-            )
+            change, exposure = st.columns(2, gap="small")
+            change.metric("Marked P&L change", usd_label(pnl))
+            exposure.metric("Stressed firm gross", usd_label(gross))
             if incomplete:
                 st.caption(f"{incomplete} positions are missing a valid mark.")
+            st.dataframe(
+                [dict(row, symbol=symbol_label(row["symbol"])) for row in rows],
+                hide_index=True,
+                width="stretch",
+            )
         else:
+            st.dataframe(rows, hide_index=True, width="stretch")
             st.subheader("Risk breaches")
             try:
                 st.dataframe(
@@ -477,11 +481,11 @@ elif workspace == "Operations":
         markets = snapshot()
         rows = [
             dict(
-                instrument=s,
-                venue=r["name"],
-                live=r["live"],
-                rtt_ms=r["rtt_ms"],
-                age_ms=r["age_ms"],
+                Instrument=symbol_label(s),
+                Venue=venue_name(r["name"]),
+                Status=market_view.feed_status(r),
+                RTT=market_view.websocket_rtt(r),
+                Age=latency_label(r["age_ms"]),
             )
             for s, entries in markets.items()
             for r in entries
@@ -491,7 +495,7 @@ elif workspace == "Operations":
             {row["venue"] for entries in markets.values() for row in entries}
         )
         if venues:
-            venue = st.selectbox("Chaos target", venues)
+            venue = st.selectbox("Chaos target", venues, format_func=venue_name)
             a, b = st.columns(2)
             inject, restore = (
                 a.button("Simulate 15-second outage"),
@@ -502,7 +506,9 @@ elif workspace == "Operations":
                 live_view.get(
                     LIVE_HTTP, "/ops/chaos", {"venue": venue, "seconds": seconds}
                 )
-                st.success(f"{venue} · {'restored' if not seconds else 'isolated'}")
+                st.success(
+                    f"{venue_name(venue)} · {'restored' if not seconds else 'isolated'}"
+                )
     except ValueError as exc:
         st.warning(str(exc))
 elif workspace == "Strategy SDK":

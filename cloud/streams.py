@@ -292,6 +292,7 @@ class VenueStreams:
         }
         self.connected = set()
         self.connected_pairs = set()
+        self.failed_feeds = set()
         self.revision = 0
         self.connection = {}
         self.sequence_gaps = Counter()
@@ -356,23 +357,38 @@ class VenueStreams:
                     bid = float(bids[0][0]) if bids else None
                     ask = float(asks[0][0]) if asks else None
                     age = (now - stamp) * 1000 if tick else None
+                    key = (symbol, venue)
+                    https = venue in HTTP_VENUES
+                    connected = venue in self.connected or key in self.connected_pairs
+                    live = (
+                        connected
+                        and age is not None
+                        and age <= MAX_AGE * 1000
+                        and (delay is None or -10_000 <= delay + age <= 10_000)
+                        and bid is not None
+                        and ask is not None
+                        and bid < ask
+                    )
+                    if live:
+                        feed_state = "Live"
+                    elif venue in self.failed_feeds or key in self.failed_feeds:
+                        feed_state = "Poll failed" if https else "Reconnecting"
+                    elif tick:
+                        feed_state = "Stale"
+                    else:
+                        feed_state = (
+                            "Waiting for snapshot"
+                            if https or connected
+                            else "Connecting"
+                        )
                     rows.append(
                         dict(
                             venue=venue,
                             name=name,
                             revision=revision,
-                            live=(
-                                (
-                                    venue in self.connected
-                                    or (symbol, venue) in self.connected_pairs
-                                )
-                                and age is not None
-                                and age <= MAX_AGE * 1000
-                                and (delay is None or -10_000 <= delay + age <= 10_000)
-                                and bid is not None
-                                and ask is not None
-                                and bid < ask
-                            ),
+                            live=live,
+                            feed_state=feed_state,
+                            feed_transport="https" if https else "websocket",
                             bid=bid,
                             ask=ask,
                             bids=[dict(price=float(p), qty=float(q)) for p, q in bids],
@@ -459,6 +475,7 @@ class VenueStreams:
                                 self.connection.get((item, venue), 0) + 1
                             )
                         connected.add(key)
+                        self.failed_feeds.discard(key)
                     while self.active():
                         message = json.loads(await asyncio.wait_for(ws.recv(), 20))
                         if venue == "lighter" and message.get("type") == "ping":
@@ -471,8 +488,10 @@ class VenueStreams:
                             self.record(venue, parsed, ws.latency * 1000 or None)
                             backoff = 1
             except FEED_ERRORS as exc:
-                if " gap" in str(exc).lower():
-                    with self.lock:
+                with self.lock:
+                    self.failed_feeds.add(key)
+                    connected.discard(key)
+                    if " gap" in str(exc).lower():
                         self.sequence_gaps[venue] += 1
                 LOG.warning(
                     "%s %s market stream reconnecting: %s", venue, symbol or "", exc
@@ -502,9 +521,11 @@ class VenueStreams:
                     self.record(venue, update, latency)
                     with self.lock:
                         self.connected_pairs.add((symbol, venue))
+                        self.failed_feeds.discard((symbol, venue))
                 except FEED_ERRORS as exc:
                     with self.lock:
                         self.connected_pairs.discard((symbol, venue))
+                        self.failed_feeds.add((symbol, venue))
                     LOG.warning("%s %s market snapshot failed: %s", venue, symbol, exc)
                     if (
                         isinstance(exc, requests.HTTPError)

@@ -14,6 +14,7 @@ from uuid import uuid4
 import streamlit as st
 
 from .instruments import LIVE_INSTRUMENTS
+from .presentation import latency_label, percent_label, symbol_label, venue_name
 
 
 def get(url, path, data=None, *, request_key=None):
@@ -226,7 +227,7 @@ def review_order(url, symbol, order, outcome, request_key, fresh):
     )
     costs = [
         {
-            "Route": ("Selected" if key == "selected" else key.title()),
+            "Route": ("Selected" if key == "selected" else venue_name(key)),
             f"Fillable · {unit}": float(result["filled"]),
             "USD/unit": float(result["all_in_per_unit"])
             if result["all_in_per_unit"]
@@ -262,7 +263,22 @@ def review_order(url, symbol, order, outcome, request_key, fresh):
     )
     if plan.get("fills"):
         with st.expander("Planned venue fills"):
-            st.dataframe(plan["fills"], hide_index=True, width="stretch")
+            st.dataframe(
+                [
+                    {
+                        **{
+                            key: value
+                            for key, value in fill.items()
+                            if key not in {"venue", "rtt_ms"}
+                        },
+                        "Venue": venue_name(fill["venue"]),
+                        "WS RTT": latency_label(fill.get("rtt_ms")),
+                    }
+                    for fill in plan["fills"]
+                ],
+                hide_index=True,
+                width="stretch",
+            )
     if order["tif"] == "IOC" and not fillable:
         st.caption("No displayed liquidity at the reviewed limit.")
     elif order["tif"] == "GTC" and fillable < target:
@@ -325,11 +341,14 @@ def orders(url):
             [
                 {
                     "Order": order["order_id"][:8],
-                    "Instrument": order["symbol"],
+                    "Instrument": symbol_label(order["symbol"]),
                     "Book": order["book"],
                     "Side": order["side"].title(),
                     "Limit · USD": float(order["limit"]),
                     "Filled": float(order["filled"]),
+                    "Fill progress": percent_label(
+                        Decimal(order["filled"]) / Decimal(order["quantity"])
+                    ),
                     "Leaves": float(order["leaves"]),
                 }
                 for order in working
@@ -342,7 +361,7 @@ def orders(url):
             "Manage order",
             by_id,
             format_func=lambda key: (
-                f"{by_id[key]['symbol']} · {by_id[key]['side'].title()} · {key[:8]}"
+                f"{symbol_label(by_id[key]['symbol'])} · {by_id[key]['side'].title()} · {key[:8]}"
             ),
         )
         order = by_id[chosen]
@@ -376,7 +395,10 @@ def orders(url):
     symbols = sorted({row["55"] for row in source})
     assets, event = st.columns(2, gap="small")
     symbol = assets.selectbox(
-        "Instrument", ["All instruments", *symbols], key="blotter_symbol"
+        "Instrument",
+        ["All instruments", *symbols],
+        format_func=symbol_label,
+        key="blotter_symbol",
     )
     kind = event.selectbox(
         "Event", ["All events", *transitions.values()], key="blotter_event"
@@ -386,20 +408,20 @@ def orders(url):
             "UTC time": datetime.fromtimestamp(row["event_ts"] / 1_000_000, UTC),
             "Order": row["37"],
             "Book": row["1"],
-            "Instrument": row["55"],
+            "Instrument": symbol_label(row["55"]),
             "Event": transitions.get(row["150"], row["150"]),
             "Child": row.get("child_id") or "",
             "Liquidity": row.get("liquidity") or "",
             "Reason": row.get("reason") or "",
             "Status": statuses.get(row["39"], row["39"]),
-            "Venue": row["30"].title() if row["30"] else None,
+            "Venue": venue_name(row["30"]) if row["30"] else None,
             "Last fill": float(row["32"]),
             "Cumulative fill": float(row["14"]),
             "Working": float(row["151"]),
             "Price": float(row["31"]) if row["31"] else None,
             "Fee (USD)": float(row["fee"]),
             "Policy": row["policy"],
-            "WS RTT (ms)": row.get("ws_rtt_ms"),
+            "WS RTT": latency_label(row.get("ws_rtt_ms")),
             "Time in force": row.get("tif", "GTC" if row["59"] == "1" else "IOC"),
         }
         for row in source
@@ -466,7 +488,7 @@ def pipeline(url):
     )
     st.dataframe(
         [
-            {"Venue": key.title(), "Books received": count}
+            {"Venue": venue_name(key), "Books received": count}
             for key, count in data["received_by_venue"].items()
         ],
         hide_index=True,
