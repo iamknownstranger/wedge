@@ -305,7 +305,7 @@ def remember_quotes(markets, history_key):
     now = time()
     history = st.session_state.setdefault(history_key, {})
     for symbol, venues in markets.items():
-        fresh = fresh_venues(venues)
+        fresh = sorted(fresh_venues(venues), key=lambda venue: venue["age_ms"])
         samples = history.setdefault(symbol, deque(maxlen=180))
         has_quote_update = fresh or (samples and samples[-1].get("venues"))
         if has_quote_update and (not samples or now - samples[-1]["epoch"] >= 1.7):
@@ -336,21 +336,40 @@ def chart_segments(samples):
         last = sample["epoch"]
 
 
-def venue_price_rows(samples):
+BEST_QUOTE_COLORS = {"Best bid": "#bcf9d9", "Best ask": "#ff8296"}
+
+
+def quote_price_rows(samples):
     previous = {}
     for index, sample in enumerate(chart_segments(samples)):
-        for quote in sample.get("venues", ()):
-            venue = quote["venue"]
+        venues = sample.get("venues", ())
+        if not venues:
+            continue
+        series = [
+            (quote["venue"], "Midpoint", (quote["bid"] + quote["ask"]) / 2, quote)
+            for quote in venues
+        ]
+        bid = max(venues, key=lambda quote: quote["bid"])
+        ask = min(venues, key=lambda quote: quote["ask"])
+        series.extend(
+            (
+                ("Best bid", "Best quote", bid["bid"], bid),
+                ("Best ask", "Best quote", ask["ask"], ask),
+            )
+        )
+        for name, kind, price, quote in series:
             global_segment = sample["segment"]
-            prior_index, prior_global, segment = previous.get(venue, (-1, 0, 0))
+            prior_index, prior_global, segment = previous.get(name, (-1, 0, 0))
             if prior_index != index - 1 or prior_global != global_segment:
                 segment += 1
-            previous[venue] = index, global_segment, segment
+            previous[name] = index, global_segment, segment
             yield {
                 **quote,
+                "series": name,
+                "kind": kind,
+                "price": price,
                 "ts": sample["ts"],
                 "time_utc": sample["ts"][11:19],
-                "mid": (quote["bid"] + quote["ask"]) / 2,
                 "segment": segment,
             }
 
@@ -369,11 +388,12 @@ def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
         depth_chart(venues, mid, unit, price_format)
         return
     recent = [sample for sample in samples if sample["epoch"] >= time() - 300]
-    rows = list(venue_price_rows(recent))
+    rows = list(quote_price_rows(recent))
     if not rows:
         st.info("Waiting for fresh quotes.")
         return
-    names = sorted({row["venue"] for row in rows})
+    names = [*BEST_QUOTE_COLORS, *sorted({row["venue"] for row in rows})]
+    colors = VENUE_COLORS | BEST_QUOTE_COLORS
     chart = (
         alt.Chart(alt.Data(values=rows))
         .mark_line(strokeWidth=1.55, point=alt.OverlayMarkDef(size=7))
@@ -385,14 +405,26 @@ def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
                 axis=alt.Axis(format="%H:%M:%S", tickCount=4),
             ),
             y=alt.Y(
-                "mid:Q",
-                title="Venue midpoint · USD",
+                "price:Q",
+                title="Price · USD",
                 scale=alt.Scale(zero=False),
                 axis=alt.Axis(format=price_format, tickCount=5),
             ),
             detail="segment:N",
+            strokeDash=alt.StrokeDash(
+                "kind:N",
+                legend=None,
+                scale=alt.Scale(
+                    domain=["Midpoint", "Best quote"], range=[[1, 0], [6, 4]]
+                ),
+            ),
+            size=alt.Size(
+                "kind:N",
+                legend=None,
+                scale=alt.Scale(domain=["Midpoint", "Best quote"], range=[1.45, 2.1]),
+            ),
             color=alt.Color(
-                "venue:N",
+                "series:N",
                 title=None,
                 legend=alt.Legend(
                     labelFontSize=10,
@@ -400,18 +432,19 @@ def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
                     symbolSize=65,
                     symbolStrokeWidth=2,
                     columnPadding=8,
-                    columns=3 if len(names) > 4 else len(names),
+                    columns=min(4, len(names)),
                     offset=5,
                 ),
                 scale=alt.Scale(
                     domain=names,
-                    range=[VENUE_COLORS.get(name, "#a8bad1") for name in names],
+                    range=[colors.get(name, "#a8bad1") for name in names],
                 ),
             ),
             tooltip=[
+                alt.Tooltip("series:N", title="Series"),
                 alt.Tooltip("venue:N", title="Venue"),
                 alt.Tooltip("time_utc:N", title="Time (UTC)"),
-                alt.Tooltip("mid:Q", format=f",.{places + 1}f", title="Midpoint"),
+                alt.Tooltip("price:Q", format=f",.{places + 1}f", title="Price"),
                 alt.Tooltip("bid:Q", format=price_format, title="Bid"),
                 alt.Tooltip("ask:Q", format=price_format, title="Ask"),
             ],

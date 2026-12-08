@@ -17,7 +17,7 @@ from cloud.streams import (
     poll_book,
 )
 from cloud.terminal import streams
-from src.wedge.market_view import chart_segments, depth_rows, venue_price_rows
+from src.wedge.market_view import chart_segments, depth_rows, quote_price_rows
 from src.wedge.router import Order, Route
 
 SYMBOL = "BTC-USD"
@@ -256,14 +256,34 @@ class TerminalTests(unittest.TestCase):
                 ([hyperliquid, dydx], [dydx], [hyperliquid, dydx])
             )
         ]
-        rows = list(venue_price_rows(samples))
-        first, last = [row for row in rows if row["venue"] == "Hyperliquid"]
-        self.assertEqual(first["mid"], 101)
+        rows = list(quote_price_rows(samples))
+        first, last = [row for row in rows if row["series"] == "Hyperliquid"]
+        self.assertEqual(first["price"], 101)
         self.assertEqual(first["time_utc"], "06:00:00")
         self.assertNotEqual(first["segment"], last["segment"])
-        continuous = [row for row in rows if row["venue"] == "dYdX"]
-        self.assertEqual(continuous[0]["mid"], 103.5)
+        continuous = [row for row in rows if row["series"] == "dYdX"]
+        self.assertEqual(continuous[0]["price"], 103.5)
         self.assertEqual(len({row["segment"] for row in continuous}), 1)
+
+    def test_chart_best_quotes_keep_their_source_and_show_a_cross(self):
+        homes = [
+            {"venue": "Hyperliquid", "bid": 100, "ask": 101},
+            {"venue": "dYdX", "bid": 103, "ask": 104},
+        ]
+        rows = list(
+            quote_price_rows(
+                [
+                    {"epoch": 0, "ts": "2026-12-08T06:00:00+00:00", "venues": homes},
+                    {"epoch": 2, "ts": "2026-12-08T06:00:02+00:00", "venues": []},
+                    {"epoch": 4, "ts": "2026-12-08T06:00:04+00:00", "venues": homes},
+                ]
+            )
+        )
+        bids = [row for row in rows if row["series"] == "Best bid"]
+        asks = [row for row in rows if row["series"] == "Best ask"]
+        self.assertEqual((bids[0]["venue"], bids[0]["price"]), ("dYdX", 103))
+        self.assertEqual((asks[0]["venue"], asks[0]["price"]), ("Hyperliquid", 101))
+        self.assertNotEqual(bids[0]["segment"], bids[1]["segment"])
 
     def test_live_trade_default_then_replay(self):
         streams.clear()

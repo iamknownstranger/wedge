@@ -46,7 +46,7 @@ flowchart LR
 
 ## Streamlit Community Cloud
 
-Deploy repository `iamknownstranger/wedge`, branch `main`, entrypoint `cloud/app.py`, with Python 3.12. The app uses `cloud/requirements.txt`. An existing Community Cloud deployment tracking that branch and entrypoint can pick up new commits. [Community Cloud deployment guide](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)
+Deploy repository `iamknownstranger/wedge`, branch `main`, and entrypoint `cloud/app.py`. The cloud app uses `cloud/requirements.txt` and is tested on Python 3.12 and 3.14. An existing Community Cloud deployment tracking that branch and entrypoint can pick up new commits. [Community Cloud deployment guide](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)
 
 **Trade** opens by default. The hosted desk uses public perpetual futures books from six venues across BTC, ETH, SOL, XRP, DOGE, and LINK. The visible workspace refreshes every two seconds.
 
