@@ -1,13 +1,21 @@
+import json
 import time
 import unittest
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from streamlit.testing.v1 import AppTest
 
 from cloud.desk import LiveDesk
-from cloud.streams import DydxBooks, VenueStreams, hyperliquid_book
+from cloud.streams import (
+    DydxBooks,
+    ExtendedBook,
+    LighterBooks,
+    VenueStreams,
+    hyperliquid_book,
+    poll_book,
+)
 from cloud.terminal import streams
 from src.wedge.market_view import chart_segments, depth_rows, venue_price_rows
 from src.wedge.router import Order, Route
@@ -90,6 +98,85 @@ class LiveDeskTests(unittest.TestCase):
 
 
 class StreamTests(unittest.TestCase):
+    def test_lighter_nonce_gap_fails_closed_after_contiguous_delta(self):
+        books = LighterBooks()
+        header = {"channel": "order_book:1", "last_updated_at": 1_796_713_000_000_000}
+        snapshot = {
+            "nonce": 30,
+            "bids": [{"price": "99", "size": "3"}],
+            "asks": [{"price": "100", "size": "2"}],
+        }
+        self.assertEqual(
+            books.apply(
+                header | {"type": "subscribed/order_book", "order_book": snapshot}
+            )[0],
+            SYMBOL,
+        )
+        delta = {
+            "type": "update/order_book",
+            "order_book": {
+                "nonce": 33,
+                "begin_nonce": 30,
+                "bids": [{"price": "99", "size": "0"}, {"price": "98", "size": "4"}],
+                "asks": [],
+            },
+        }
+        self.assertEqual(books.apply(header | delta)[1][0], [(Decimal(98), Decimal(4))])
+        with self.assertRaisesRegex(ValueError, "nonce gap"):
+            books.apply(header | delta)
+
+    def test_extended_uses_absolute_delta_and_detects_sequence_gap(self):
+        book = ExtendedBook(SYMBOL)
+        initial = {
+            "type": "SNAPSHOT",
+            "seq": 1,
+            "ts": 100,
+            "data": {
+                "m": SYMBOL,
+                "b": [{"p": "99", "q": "2"}],
+                "a": [{"p": "100", "q": "3"}],
+            },
+        }
+        book.apply(initial)
+        delta = {
+            "type": "DELTA",
+            "seq": 2,
+            "ts": 101,
+            "data": {"m": SYMBOL, "b": [], "a": [{"p": "100", "q": "-1", "c": "2"}]},
+        }
+        self.assertEqual(book.apply(delta)[1][1], [(Decimal(100), Decimal(2))])
+        with self.assertRaisesRegex(ValueError, "sequence gap"):
+            book.apply(delta | {"seq": 4})
+
+    def test_polled_book_uses_exchange_timestamp_and_separate_latency(self):
+        session = MagicMock()
+        response = session.get.return_value.__enter__.return_value
+        response.status_code = 200
+        stamp = int(time.time() * 1000)
+        response.iter_content.return_value = [
+            json.dumps(
+                {
+                    "instrument_name": "BTC-PERP",
+                    "instrument_type": "PERPETUAL",
+                    "last_updated": str(stamp * 1_000_000),
+                    "bids": [["99", "1"]],
+                    "asks": [["100", "1"]],
+                }
+            ).encode()
+        ]
+        parsed, request_ms = poll_book(session, "aevo", SYMBOL)
+        self.assertEqual(parsed[2], stamp)
+        publisher = VenueStreams(("aevo",))
+        publisher.connected_pairs.add((SYMBOL, "aevo"))
+        publisher.record("aevo", parsed, request_ms)
+        with patch("cloud.streams.threading.Thread"):
+            markets, counts = publisher.snapshot()
+        (row,) = markets[SYMBOL]
+        self.assertTrue(row["live"])
+        self.assertIsNone(row["rtt_ms"])
+        self.assertEqual(row["request_ms"], request_ms)
+        self.assertEqual(counts, {"aevo": 1})
+
     def test_dydx_snapshot_then_delta_removes_top_level(self):
         books = DydxBooks()
         frame = {"id": SYMBOL, "channel": "v4_orderbook"}

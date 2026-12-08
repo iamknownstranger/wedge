@@ -34,6 +34,10 @@ VENUE_COLORS = {
     "Gemini": "#7fdded",
     "Hyperliquid": "#78e1ad",
     "dYdX": "#c3a7ff",
+    "Lighter": "#eccb73",
+    "Extended": "#8eafff",
+    "Paradex": "#ffa17c",
+    "Aevo": "#66d5e9",
 }
 
 
@@ -173,6 +177,7 @@ def venues_panel(venues, *, symbol=None, detail="Public WebSockets", live_label=
         )
     )
     with st.expander("Quote and feed detail"):
+        has_https = any("request_ms" in venue for venue in venues)
         st.dataframe(
             [
                 {
@@ -182,6 +187,9 @@ def venues_panel(venues, *, symbol=None, detail="Public WebSockets", live_label=
                     "Spread (bps)": v["spread_bps"],
                     "Feed delay (ms)": v["event_lag_ms"],
                     "Quote age (ms)": v["age_ms"],
+                    **(
+                        {"HTTPS request (ms)": v.get("request_ms")} if has_https else {}
+                    ),
                 }
                 for v in venues
             ],
@@ -201,6 +209,7 @@ def venues_panel(venues, *, symbol=None, detail="Public WebSockets", live_label=
                 "Spread (bps)": st.column_config.NumberColumn(format="%.3f"),
                 "Feed delay (ms)": st.column_config.NumberColumn(format="%.1f"),
                 "Quote age (ms)": st.column_config.NumberColumn(format="%.1f"),
+                "HTTPS request (ms)": st.column_config.NumberColumn(format="%.1f"),
             },
         )
 
@@ -297,7 +306,7 @@ def remember_quotes(markets, history_key):
     history = st.session_state.setdefault(history_key, {})
     for symbol, venues in markets.items():
         fresh = fresh_venues(venues)
-        samples = history.setdefault(symbol, deque(maxlen=900))
+        samples = history.setdefault(symbol, deque(maxlen=180))
         has_quote_update = fresh or (samples and samples[-1].get("venues"))
         if has_quote_update and (not samples or now - samples[-1]["epoch"] >= 1.7):
             samples.append(
@@ -359,7 +368,8 @@ def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
         )
         depth_chart(venues, mid, unit, price_format)
         return
-    rows = list(venue_price_rows(samples))
+    recent = [sample for sample in samples if sample["epoch"] >= time() - 300]
+    rows = list(venue_price_rows(recent))
     if not rows:
         st.info("Waiting for fresh quotes.")
         return
@@ -390,6 +400,7 @@ def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
                     symbolSize=65,
                     symbolStrokeWidth=2,
                     columnPadding=8,
+                    columns=3 if len(names) > 4 else len(names),
                     offset=5,
                 ),
                 scale=alt.Scale(

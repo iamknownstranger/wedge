@@ -48,7 +48,16 @@ flowchart LR
 
 Deploy repository `iamknownstranger/wedge`, branch `main`, entrypoint `cloud/app.py`, with Python 3.12. The app uses `cloud/requirements.txt`. An existing Community Cloud deployment tracking that branch and entrypoint can pick up new commits. [Community Cloud deployment guide](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)
 
-**Trade** opens by default. A shared process-level feed subscribes to Hyperliquid and dYdX L2 perpetual futures books for BTC, ETH, SOL, XRP, DOGE, and LINK. The app refreshes the visible workspace every two seconds. Compare depth, feed freshness, WebSocket RTT, modeled fees, and fillable quantity. Orders can route by all-in cost, lowest measured RTT, lowest fee, or visible depth. The paper desk supports IOC, working GTC, amendment and cancel, execution reports, fee-inclusive average-cost P&L, and net/gross exposure by book. The perpetual simulator omits funding, leverage, and liquidation. [Hyperliquid feed](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions) · [dYdX feed](https://docs.dydx.exchange/api_integration-clients/socket_client)
+**Trade** opens by default. The hosted desk uses public perpetual futures books from six venues across BTC, ETH, SOL, XRP, DOGE, and LINK. The visible workspace refreshes every two seconds.
+
+| Venues | Market data | Latency shown |
+| --- | --- | --- |
+| Hyperliquid, dYdX, Lighter, Extended | L2 WebSocket streams | WebSocket ping-to-pong RTT |
+| Paradex, Aevo | L2 HTTPS snapshots, staggered at one request per second per venue | HTTPS request time |
+
+One shared feed worker per app process serves all sessions. The full roster opens up to nine sockets and two single-request HTTPS polling loops. Each displayed book keeps ten levels per side, incremental books have a hard level cap, and charts send the latest five minutes. The worker disconnects after two minutes without a viewer requesting snapshots. The optional `WEDGE_CLOUD_VENUES` setting accepts a comma-separated subset of `hyperliquid,dydx,lighter,extended,paradex,aevo`.
+
+Orders can route by all-in cost, lowest measured WebSocket RTT, lowest fee, or visible depth. The fee column shows modeled taker fees. Stale books are excluded from routing. The paper desk supports IOC, working GTC, amendment and cancel, execution reports, fee-inclusive average-cost P&L, and net/gross exposure by book. The perpetual simulator omits funding, leverage, and liquidation. [Hyperliquid](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions) · [dYdX](https://docs.dydx.exchange/api_integration-clients/socket_client) · [Lighter](https://lighterpedia.com/guides/trading/lighter-websocket-guide) · [Extended](https://api.docs.extended.exchange/#order-book-stream) · [Paradex](https://docs.paradex.trade/api/prod/markets/get-orderbook) · [Aevo](https://api-docs.aevo.xyz/)
 
 The hosted process retains bounded market state in memory and writes no live tape. Paper orders, marks, and positions belong to the active Streamlit session. GTC is evaluated on fresh sampled depth while a live workspace is open. The native stack below runs Kafka, Tundra and IglooDB for durable journal replay, incremental risk, and Iceberg snapshots.
 

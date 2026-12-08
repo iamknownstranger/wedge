@@ -7,7 +7,9 @@ import threading
 import time
 from collections import deque
 from decimal import Decimal, InvalidOperation
+from itertools import cycle
 
+import requests
 from sortedcontainers import SortedDict
 from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
@@ -19,11 +21,39 @@ SYMBOLS = ("BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "DOGE-USD", "LINK-USD")
 FEEDS = {
     "hyperliquid": ("Hyperliquid", "wss://api.hyperliquid.xyz/ws", 4.5),
     "dydx": ("dYdX", "wss://indexer.dydx.trade/v4/ws", 5),
+    "lighter": ("Lighter", "wss://mainnet.zklighter.elliot.ai/stream", 0),
+    "extended": (
+        "Extended",
+        "wss://api.starknet.extended.exchange/stream.extended.exchange/v1/orderbooks/",
+        2.5,
+    ),
+    "paradex": ("Paradex", "https://api.prod.paradex.trade/v1/orderbook/", 0),
+    "aevo": ("Aevo", "https://api.aevo.xyz/orderbook", 5),
 }
+LIGHTER_MARKETS = dict(
+    zip(
+        ("ETH-USD", "BTC-USD", "SOL-USD", "DOGE-USD", "XRP-USD", "LINK-USD"),
+        (0, 1, 2, 3, 7, 8),
+        strict=True,
+    )
+)
+HTTP_VENUES = frozenset({"aevo", "paradex"})
 DEPTH = 10
 MAX_BOOK_LEVELS = 20_000
 MAX_AGE = 10
 IDLE_AFTER = 120
+POLL_INTERVAL = 1
+MAX_SNAPSHOT_BYTES = 256 * 1024
+FEED_ERRORS = (
+    OSError,
+    TimeoutError,
+    WebSocketException,
+    requests.RequestException,
+    ValueError,
+    TypeError,
+    KeyError,
+    InvalidOperation,
+)
 
 
 def level(price, size):
@@ -39,6 +69,27 @@ def snapshot_levels(rows, price_key="price", size_key="size"):
     return (level(row[price_key], row[size_key]) for row in rows)
 
 
+class BookLevels:
+    """Preserve levels behind the visible ten so deletes can reveal deeper quotes."""
+
+    def __init__(self):
+        self.sides = SortedDict(), SortedDict()
+
+    def apply(self, updates, *, snapshot=False):
+        for book, rows in zip(self.sides, updates, strict=True):
+            if snapshot:
+                book.clear()
+            for price, size in rows:
+                if size:
+                    book[price] = size
+                else:
+                    book.pop(price, None)
+            if len(book) > MAX_BOOK_LEVELS:
+                raise ValueError("Order book capacity exceeded")
+        bids, asks = self.sides
+        return list(reversed(bids.items()[-DEPTH:])), list(asks.items()[:DEPTH])
+
+
 class DydxBooks:
     def __init__(self):
         self.books = {}
@@ -48,36 +99,121 @@ class DydxBooks:
         if message.get("channel") != "v4_orderbook" or symbol not in SYMBOLS:
             return None
         if kind == "subscribed":
-            contents = message["contents"]
-            self.books[symbol] = [
-                SortedDict(
-                    (price, size)
-                    for price, size in snapshot_levels(contents[side])
-                    if size
-                )
-                for side in ("bids", "asks")
-            ]
+            book = self.books[symbol] = BookLevels()
+            levels = book.apply(
+                (
+                    snapshot_levels(message["contents"][side])
+                    for side in ("bids", "asks")
+                ),
+                snapshot=True,
+            )
         elif kind == "channel_data" and symbol in self.books:
-            for name, side in zip(("bids", "asks"), self.books[symbol]):
-                for price, size in message["contents"].get(name, []):
-                    price, size = level(price, size)
-                    if size:
-                        side[price] = size
-                    else:
-                        side.pop(price, None)
+            levels = self.books[symbol].apply(
+                (
+                    (
+                        level(price, size)
+                        for price, size in message["contents"].get(side, [])
+                    )
+                    for side in ("bids", "asks")
+                )
+            )
         else:
             return None
-        bids, asks = self.books[symbol]
-        if max(len(bids), len(asks)) > MAX_BOOK_LEVELS:
-            raise ValueError("dYdX order book capacity exceeded")
-        return (
-            symbol,
-            (
-                list(reversed(bids.items()[-DEPTH:])),
-                list(asks.items()[:DEPTH]),
-            ),
-            None,
+        return symbol, levels, None
+
+
+class LighterBooks:
+    def __init__(self):
+        self.books = {}
+        self.nonces = {}
+        self.symbols = {
+            f"order_book:{market}": symbol for symbol, market in LIGHTER_MARKETS.items()
+        }
+
+    def apply(self, message):
+        symbol = self.symbols.get(message.get("channel"))
+        kind = message.get("type")
+        if symbol is None or kind not in {"subscribed/order_book", "update/order_book"}:
+            return None
+        data = message["order_book"]
+        snapshot = kind == "subscribed/order_book"
+        if snapshot:
+            self.books[symbol] = BookLevels()
+        elif (
+            symbol not in self.nonces or int(data["begin_nonce"]) != self.nonces[symbol]
+        ):
+            raise ValueError("Lighter order book nonce gap")
+        self.nonces[symbol] = int(data["nonce"])
+        levels = self.books[symbol].apply(
+            (snapshot_levels(data[side]) for side in ("bids", "asks")),
+            snapshot=snapshot,
         )
+        return symbol, levels, int(message["last_updated_at"]) // 1000
+
+
+class ExtendedBook:
+    def __init__(self, symbol):
+        self.symbol = symbol
+        self.book = BookLevels()
+        self.sequence = None
+
+    def apply(self, message):
+        kind = message.get("type")
+        if kind not in {"SNAPSHOT", "DELTA"}:
+            return None
+        data = message["data"]
+        if data["m"] != self.symbol:
+            raise ValueError("Extended order book market mismatch")
+        sequence = int(message["seq"])
+        snapshot = kind == "SNAPSHOT"
+        if not snapshot and (self.sequence is None or sequence != self.sequence + 1):
+            raise ValueError("Extended order book sequence gap")
+        self.sequence = sequence
+        levels = self.book.apply(
+            (
+                (level(row["p"], row["q" if snapshot else "c"]) for row in data[side])
+                for side in ("b", "a")
+            ),
+            snapshot=snapshot,
+        )
+        return self.symbol, levels, int(message["ts"])
+
+
+def poll_book(session, venue, symbol):
+    endpoint = FEEDS[venue][1]
+    if venue == "paradex":
+        url, params = f"{endpoint}{symbol}-PERP", {"depth": DEPTH}
+    else:
+        url, params = endpoint, {"instrument_name": f"{symbol.split('-')[0]}-PERP"}
+    started = time.monotonic()
+    with session.get(
+        url, params=params, timeout=(2, 3), stream=True, allow_redirects=False
+    ) as response:
+        response.raise_for_status()
+        if response.status_code != 200:
+            raise ValueError("Unexpected market snapshot status")
+        payload = bytearray()
+        for chunk in response.iter_content(chunk_size=16_384):
+            payload.extend(chunk)
+            if len(payload) > MAX_SNAPSHOT_BYTES:
+                raise ValueError("Market snapshot exceeded size limit")
+        data = json.loads(payload)
+    if venue == "paradex":
+        if data["market"] != f"{symbol}-PERP":
+            raise ValueError("Paradex order book market mismatch")
+        stamp = int(data["last_updated_at"])
+    else:
+        if (
+            data["instrument_name"] != params["instrument_name"]
+            or data["instrument_type"] != "PERPETUAL"
+        ):
+            raise ValueError("Aevo order book market mismatch")
+        stamp = int(data["last_updated"]) // 1_000_000
+    levels = tuple(
+        [level(row[0], row[1]) for row in data[side][:DEPTH]]
+        for side in ("bids", "asks")
+    )
+    return (symbol, levels, stamp), (time.monotonic() - started) * 1000
 
 
 def hyperliquid_book(message):
@@ -102,19 +238,23 @@ def hyperliquid_book(message):
 
 
 class VenueStreams:
-    def __init__(self):
+    def __init__(self, venues=tuple(FEEDS)):
+        self.venues = tuple(venues)
         self.lock = threading.Lock()
         self.worker = None
         self.last_read = 0.0
         self.books = {}
-        self.counts = {venue: 0 for venue in FEEDS}
+        self.counts = {venue: 0 for venue in self.venues}
         self.windows = {
-            (symbol, venue): deque(maxlen=60) for symbol in SYMBOLS for venue in FEEDS
+            (symbol, venue): deque(maxlen=60)
+            for symbol in SYMBOLS
+            for venue in self.venues
         }
         self.connected = set()
+        self.connected_pairs = set()
         self.revision = 0
 
-    def record(self, venue, parsed, rtt):
+    def record(self, venue, parsed, latency):
         symbol, (bids, asks), event_ms = parsed
         now = time.monotonic()
         with self.lock:
@@ -131,7 +271,7 @@ class VenueStreams:
                 self.revision,
                 bids,
                 asks,
-                rtt,
+                latency,
                 time.time() * 1000 - event_ms if event_ms is not None else None,
             )
 
@@ -151,9 +291,10 @@ class VenueStreams:
             markets = {}
             for symbol in SYMBOLS:
                 rows = []
-                for venue, (name, _, fee) in FEEDS.items():
+                for venue in self.venues:
+                    name, _, fee = FEEDS[venue]
                     tick = self.books.get((symbol, venue))
-                    stamp, revision, bids, asks, rtt, delay = tick or (
+                    stamp, revision, bids, asks, latency, delay = tick or (
                         now,
                         0,
                         [],
@@ -170,7 +311,10 @@ class VenueStreams:
                             name=name,
                             revision=revision,
                             live=(
-                                venue in self.connected
+                                (
+                                    venue in self.connected
+                                    or (symbol, venue) in self.connected_pairs
+                                )
                                 and age is not None
                                 and age <= MAX_AGE * 1000
                                 and (delay is None or -10_000 <= delay + age <= 10_000)
@@ -185,7 +329,8 @@ class VenueStreams:
                             spread_bps=(ask - bid) * 20_000 / (ask + bid)
                             if bid and ask
                             else None,
-                            rtt_ms=rtt,
+                            rtt_ms=None if venue in HTTP_VENUES else latency,
+                            **({"request_ms": latency} if venue in HTTP_VENUES else {}),
                             fee_bps=fee,
                             age_ms=age,
                             event_lag_ms=delay,
@@ -195,71 +340,123 @@ class VenueStreams:
                 markets[symbol] = rows
             return markets, dict(self.counts)
 
-    async def stream(self, venue):
-        _, endpoint, _ = FEEDS[venue]
+    @staticmethod
+    def socket_reader(venue, symbol):
+        if venue == "hyperliquid":
+            return hyperliquid_book, [
+                {
+                    "method": "subscribe",
+                    "subscription": {"type": "l2Book", "coin": item.split("-")[0]},
+                }
+                for item in SYMBOLS
+            ]
+        if venue == "dydx":
+            return DydxBooks().apply, [
+                {"type": "subscribe", "channel": "v4_orderbook", "id": item}
+                for item in SYMBOLS
+            ]
+        if venue == "lighter":
+            return LighterBooks().apply, [
+                {"type": "subscribe", "channel": f"order_book/{market}"}
+                for market in LIGHTER_MARKETS.values()
+            ]
+        return ExtendedBook(symbol).apply, []
+
+    async def stream(self, venue, tls, symbol=None):
+        endpoint = FEEDS[venue][1]
+        if symbol:
+            endpoint += symbol
         backoff = 1
-        while time.monotonic() - self.last_read < IDLE_AFTER:
-            decode = hyperliquid_book if venue == "hyperliquid" else DydxBooks().apply
+        connected, key = (
+            (self.connected_pairs, (symbol, venue))
+            if symbol
+            else (self.connected, venue)
+        )
+        while self.active():
+            decode, subscriptions = self.socket_reader(venue, symbol)
             try:
                 async with connect(
                     endpoint,
-                    ssl=tls_context(),
+                    ssl=tls,
                     open_timeout=5,
                     close_timeout=2,
-                    ping_interval=5,
-                    ping_timeout=5,
-                    max_size=4 * 1024 * 1024,
-                    max_queue=8,
+                    ping_interval=10 if symbol else 5,
+                    ping_timeout=12 if symbol else 5,
+                    max_size=MAX_SNAPSHOT_BYTES if symbol else 4 * 1024 * 1024,
+                    max_queue=4,
                 ) as ws:
-                    for symbol in SYMBOLS:
-                        message = (
-                            {
-                                "method": "subscribe",
-                                "subscription": {
-                                    "type": "l2Book",
-                                    "coin": symbol.split("-")[0],
-                                },
-                            }
-                            if venue == "hyperliquid"
-                            else {
-                                "type": "subscribe",
-                                "channel": "v4_orderbook",
-                                "id": symbol,
-                            }
-                        )
+                    for message in subscriptions:
                         await ws.send(json.dumps(message))
                     with self.lock:
-                        for symbol in SYMBOLS:
-                            self.books.pop((symbol, venue), None)
-                        self.connected.add(venue)
-                    while time.monotonic() - self.last_read < IDLE_AFTER:
-                        parsed = decode(
-                            json.loads(await asyncio.wait_for(ws.recv(), 15))
-                        )
+                        for item in (symbol,) if symbol else SYMBOLS:
+                            self.books.pop((item, venue), None)
+                        connected.add(key)
+                    while self.active():
+                        message = json.loads(await asyncio.wait_for(ws.recv(), 20))
+                        if venue == "lighter" and message.get("type") == "ping":
+                            await ws.send('{"type":"pong"}')
+                            continue
+                        parsed = decode(message)
                         if parsed is not None:
                             self.record(venue, parsed, ws.latency * 1000 or None)
                             backoff = 1
-            except (
-                OSError,
-                TimeoutError,
-                WebSocketException,
-                ValueError,
-                TypeError,
-                KeyError,
-                InvalidOperation,
-            ) as exc:
+            except FEED_ERRORS as exc:
                 LOG.warning(
-                    "%s market stream reconnecting (%s)", venue, type(exc).__name__
+                    "%s %s market stream reconnecting: %s", venue, symbol or "", exc
                 )
             finally:
                 with self.lock:
-                    self.connected.discard(venue)
-            if time.monotonic() - self.last_read < IDLE_AFTER:
+                    connected.discard(key)
+            if self.active():
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 30)
 
+    def active(self):
+        return time.monotonic() - self.last_read < IDLE_AFTER
+
+    async def poll(self, venue):
+        with requests.Session() as session:
+            session.headers["Cache-Control"] = "no-cache"
+            for symbol in cycle(SYMBOLS):
+                if not self.active():
+                    return
+                started = time.monotonic()
+                delay = POLL_INTERVAL
+                try:
+                    update, latency = await asyncio.to_thread(
+                        poll_book, session, venue, symbol
+                    )
+                    self.record(venue, update, latency)
+                    with self.lock:
+                        self.connected_pairs.add((symbol, venue))
+                except FEED_ERRORS as exc:
+                    with self.lock:
+                        self.connected_pairs.discard((symbol, venue))
+                    LOG.warning("%s %s market snapshot failed: %s", venue, symbol, exc)
+                    if (
+                        isinstance(exc, requests.HTTPError)
+                        and exc.response is not None
+                        and exc.response.status_code == 429
+                    ):
+                        retry_after = exc.response.headers.get("Retry-After", "")
+                        delay = (
+                            max(15, min(int(retry_after), 120))
+                            if retry_after.isdecimal()
+                            else 30
+                        )
+                await asyncio.sleep(max(0, delay - (time.monotonic() - started)))
+
     def run(self):
         async def streams():
-            await asyncio.gather(*(self.stream(venue) for venue in FEEDS))
+            tls = tls_context()
+            tasks = []
+            for venue in self.venues:
+                if venue == "extended":
+                    tasks.extend(self.stream(venue, tls, symbol) for symbol in SYMBOLS)
+                elif venue in HTTP_VENUES:
+                    tasks.append(self.poll(venue))
+                else:
+                    tasks.append(self.stream(venue, tls))
+            await asyncio.gather(*tasks)
 
         asyncio.run(streams())

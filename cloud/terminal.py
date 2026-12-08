@@ -24,8 +24,8 @@ EVENT = {"0": "New", "4": "Canceled", "5": "Replaced", "F": "Trade"}
 
 
 @st.cache_resource
-def streams():
-    return VenueStreams()
+def streams(venues=tuple(FEEDS)):
+    return VenueStreams(venues)
 
 
 def order_fields(container, settings, unit, qty, limit, prefix):
@@ -187,7 +187,11 @@ def trade_market(symbol, chart, spot_settings):
     )
     market_view.market_chart(venues, symbol, chart, history_key=f"cloud_{spot}")
     market_view.book(venues, symbol)
-    market_view.venues_panel(venues, symbol=symbol)
+    market_view.venues_panel(
+        venues,
+        symbol=symbol,
+        detail="Authorized spot feeds" if spot else "Public market feeds",
+    )
 
 
 def trade(symbol, chart, spot_settings):
@@ -356,7 +360,7 @@ def venue_name(venue):
 
 def pipeline(desk, markets, counts):
     market_view.heading(
-        "Live data pipeline", "WebSocket → L2 books → Router → Book risk"
+        "Live data pipeline", "Venue feeds → L2 books → Router → Book risk"
     )
     rates = {}
     for row in (row for rows in markets.values() for row in rows):
@@ -403,7 +407,16 @@ def setting(name):
 
 
 def market_snapshot(spot_settings):
-    return spot_snapshot(*spot_settings) if spot_settings else streams().snapshot()
+    if spot_settings:
+        return spot_snapshot(*spot_settings)
+    configured = setting("WEDGE_CLOUD_VENUES")
+    if not configured:
+        return streams().snapshot()
+    names = set(str(configured).lower().replace(",", " ").split())
+    selected = tuple(venue for venue in FEEDS if venue in names)
+    if not selected or names - FEEDS.keys():
+        raise ValueError("WEDGE_CLOUD_VENUES must list supported venue IDs.")
+    return streams(selected).snapshot()
 
 
 def refresh_desk(spot_settings):
@@ -425,9 +438,16 @@ def live_workspace(workspace, symbol, spot_settings):
         st.warning("The authorized spot feed is unavailable or stale.")
     if workspace == "Venues":
         with st.container(key="panel_cloud_venues"):
-            market_view.venues_panel(markets.get(symbol, []), symbol=symbol)
+            market_view.venues_panel(
+                markets.get(symbol, []),
+                symbol=symbol,
+                detail="Authorized spot feeds"
+                if spot_settings
+                else "Public market feeds",
+            )
             st.caption(
-                "RTT measures WebSocket ping-to-pong time. Fees are modeled taker fees."
+                "RTT measures WebSocket ping-to-pong time. HTTPS request times are shown in feed detail. "
+                "Fees are modeled taker fees."
             )
     elif workspace == "Orders":
         orders(desk)
