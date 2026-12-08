@@ -1,10 +1,9 @@
-"""Wedge's standalone Community Cloud market dashboard and paper replay."""
+"""Wedge execution terminal with live markets and an independent replay workspace."""
 
 import gzip
 import json
 import os
 import sys
-import time
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -12,18 +11,12 @@ from uuid import uuid4
 
 import altair as alt
 import streamlit as st
-from streamlit.errors import StreamlitSecretNotFoundError
 
 # Community Cloud runs the script from this subdirectory on the repository root.
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from cloud.live_prices import (  # noqa: E402
-    BLOCK_MAX_AGE,
-    QUOTE_MAX_AGE,
-    read_authorized_books,
-    read_pools,
-)
+from cloud.terminal import live_terminal  # noqa: E402
 from src.wedge import market_view  # noqa: E402
 from src.wedge.instruments import LIVE_INSTRUMENTS  # noqa: E402
 from src.wedge.live_view import POLICIES, preset_limit  # noqa: E402
@@ -33,7 +26,7 @@ from src.wedge.router import Order, Route  # noqa: E402
 BUNDLED = Path(__file__).with_name("data") / "wedge-replay.json.gz"
 MAX_TAPE_BYTES = 24_000_000
 
-st.set_page_config(page_title="Wedge · Live markets", layout="wide")
+st.set_page_config(page_title="Wedge · Execution terminal", layout="wide")
 st.html(ROOT / "src" / "wedge" / "terminal.css")
 
 
@@ -349,105 +342,31 @@ def paper_replay():
         st.rerun()
 
 
-@st.cache_data(ttl=20, max_entries=1, show_spinner=False)
-def live_pools():
-    return read_pools()
-
-
-@st.cache_data(ttl=5, max_entries=2, show_spinner=False)
-def live_venue_quotes(url, token):
-    return read_authorized_books(url, token)
-
-
-def setting(name):
-    if value := os.getenv(name):
-        return value
-    try:
-        return st.secrets.get(name)
-    except StreamlitSecretNotFoundError:
-        return None
-
-
-@st.fragment(run_every="10s")
-def live_markets():
-    url = setting("WEDGE_LIVE_BOOK_URL")
-    token = setting("WEDGE_LIVE_BOOK_TOKEN")
-    if url and token:
-        result = live_venue_quotes(url, token)
-        if result and time.time() - result[0] <= QUOTE_MAX_AGE:
-            stamp, markets = result
-            market_view.heading("Live venue quotes", "Authorized market feed")
-            symbol = st.selectbox("Instrument", list(markets), key="cloud_live_symbol")
-            st.caption(f"Snapshot · {datetime.fromtimestamp(stamp, UTC):%H:%M:%S} UTC")
-            st.dataframe(markets[symbol], hide_index=True, width="stretch")
-            return
-        st.warning(
-            "The authorized venue feed is unavailable or stale. Showing on-chain markets."
-        )
-
-    market_view.heading(
-        "Live on-chain markets", "Ethereum · refreshed every 20 seconds"
-    )
-    result = live_pools()
-    if result is not None:
-        st.session_state["onchain_last"] = result
-    else:
-        result = st.session_state.get("onchain_last")
-    if result is None:
-        st.warning(
-            "Ethereum RPC is temporarily unavailable. Paper replay remains available."
-        )
-        return
-    block, stamp, rows = result
-    age = max(0, round(time.time() - stamp))
-    if age > BLOCK_MAX_AGE:
-        st.warning("Stale snapshot. Waiting for a fresh Ethereum block.")
-    st.caption(
-        f"Block {block:,} · {datetime.fromtimestamp(stamp, UTC):%H:%M:%S} UTC · {age}s old"
-    )
-    for pair in dict.fromkeys(row["Pair"] for row in rows):
-        with st.container(key=f"panel_onchain_{pair.replace('/', '_')}"):
-            market_view.heading(pair, "Marginal pool prices")
-            pool_rows = [
-                {
-                    key: value
-                    for key, value in row.items()
-                    if key not in {"Pair", "address"}
-                }
-                for row in rows
-                if row["Pair"] == pair
-            ]
-            st.dataframe(
-                pool_rows,
-                hide_index=True,
-                width="stretch",
-                column_config={
-                    "USDC per token": st.column_config.NumberColumn(format="%.4f")
-                },
-            )
-    st.caption(
-        "Pool prices are quoted in USDC. They exclude swap fees, price impact and gas."
-    )
-
-
 def main():
-    st.html("""
-    <header class="w-brand">
-      <div class="w-wordmark"><i class="w-logo" aria-hidden="true"></i>
-        <div><h1>Wedge</h1><small>Market data and execution replay</small></div>
-      </div>
-    </header>
-    """)
-    mode = st.radio(
-        "Mode",
-        ["Live markets", "Paper replay"],
-        horizontal=True,
-        label_visibility="collapsed",
+    st.html(
+        """
+        <header class="w-brand">
+          <div class="w-wordmark"><i class="w-logo" aria-hidden="true"></i>
+            <div><h1>Wedge</h1><small>Multi-venue execution and portfolio risk</small></div>
+          </div>
+          <div class="w-chip"><i class="w-dot"></i>PAPER TRADING</div>
+        </header>
+        """
     )
-    if mode == "Live markets":
-        live_markets()
-    else:
+    with st.container(key="desk_nav"):
+        workspace = (
+            st.segmented_control(
+                "Workspace",
+                ["Trade", "Venues", "Orders", "Portfolio", "Pipeline", "Replay"],
+                default="Trade",
+                label_visibility="collapsed",
+            )
+            or "Trade"
+        )
+    if workspace == "Replay":
         paper_replay()
+    else:
+        live_terminal(workspace)
 
 
 main()

@@ -95,6 +95,8 @@ def venue_label(name):
         "Bitstamp": "w-s",
         "Bitfinex": "w-f",
         "Gemini": "w-g",
+        "Hyperliquid": "w-s",
+        "dYdX": "w-k",
     }.get(name, "")
     return f'<span class="w-venue"><i class="w-dot {tag}"></i>{escape(name)}</span>'
 
@@ -129,7 +131,7 @@ def venues_panel(venues, *, detail="Public WebSockets", live_label="Live"):
                 venue_label(v["name"]),
                 f'<span class="{state_color}">{status}</span>',
                 display(v["rtt_ms"], 0),
-                display(v["fee_bps"], 0),
+                display(v["fee_bps"], 1),
                 display(v["updates_per_s"], 1),
             )
         )
@@ -247,9 +249,9 @@ def depth_chart(venues, mid, unit, price_format):
     )
 
 
-def market_chart(venues, symbol, view):
+def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
     bid, ask, mid = top_quotes(venues)
-    history = st.session_state.setdefault("wedge_quote_history", {})
+    history = st.session_state.setdefault(history_key, {})
     samples = history.setdefault(symbol, deque(maxlen=900))
     now = time()
     if mid is not None and (not samples or now - samples[-1]["epoch"] >= 1.7):

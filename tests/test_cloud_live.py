@@ -1,35 +1,67 @@
+import json
 import time
 import unittest
-from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from cloud.live_prices import POOLS, Pool, marginal_price, read_pools
+from cloud.live_prices import read_authorized_depth
 
 
-class LivePoolsTests(unittest.TestCase):
-    def test_v3_token_order_and_decimals(self):
-        pool = Pool("WBTC/USDC", "Uniswap v3", "", 5, 8, 6, True)
-        square_root = (1 << 96) // 2
-        self.assertEqual(marginal_price(pool, f"0x{square_root:064x}"), Decimal(25))
+def snapshot(stamp=None):
+    return {
+        "as_of_unix": time.time() if stamp is None else stamp,
+        "received_by_venue": {"kraken": 650, "unknown": 100},
+        "markets": {
+            "BTC-USD": [
+                {
+                    "venue": "kraken",
+                    "live": True,
+                    "age_ms": 100,
+                    "fee_bps": 12,
+                    "revision": 123,
+                    "rtt_ms": 72,
+                    "updates_per_s": 3,
+                    "event_lag_ms": None,
+                    "bids": [{"price": 101, "qty": 1}, {"price": 102, "qty": 2}],
+                    "asks": [{"price": 103, "qty": 2}, {"price": 104, "qty": 5}],
+                }
+            ]
+        },
+    }
 
-    def test_v2_reserves_and_inverse_token_order(self):
-        pool = POOLS[2]
-        usdc = 2000 * 10**6
-        weth = 10**18
-        data = f"0x{usdc:064x}{weth:064x}"
-        self.assertEqual(marginal_price(pool, data), Decimal(2000))
 
-    def test_stale_rpc_falls_back_and_pools_share_one_block(self):
-        stale = {"result": {"number": "0x12", "timestamp": hex(int(time.time()) - 600)}}
-        fresh = {"result": {"number": "0x13", "timestamp": hex(int(time.time()))}}
-        encoded = f"0x{1 << 96:064x}"
-        with patch(
-            "cloud.live_prices._rpc",
-            side_effect=[stale, fresh, [{"id": 0, "result": encoded}]],
-        ) as rpc:
-            result = read_pools()
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], 19)
-        self.assertEqual(
-            {call["params"][1] for call in rpc.call_args.args[1]}, {"0x13"}
-        )
+class AuthorizedSpotTests(unittest.TestCase):
+    def read(self, payload):
+        response = MagicMock(status_code=200)
+        response.iter_content.return_value = [json.dumps(payload).encode()]
+        with patch("cloud.live_prices.requests.get") as get:
+            get.return_value.__enter__.return_value = response
+            result = read_authorized_depth(
+                "https://quotes.example.org/market-snapshot", "token"
+            )
+            self.assertFalse(get.call_args.kwargs["allow_redirects"])
+            self.assertEqual(
+                get.call_args.kwargs["headers"]["Authorization"], "Bearer token"
+            )
+        return result
+
+    def test_depth_normalizes_book_and_venue_counts(self):
+        markets, counts = self.read(snapshot())
+        self.assertEqual(counts, {"kraken": 650})
+        self.assertEqual(len(markets["BTC-USD"]), 1)
+        row = markets["BTC-USD"][0]
+        self.assertEqual((row["bid"], row["ask"]), (102, 103))
+        self.assertEqual(row["name"], "Kraken")
+        self.assertGreaterEqual(row["age_ms"], 100)
+
+    def test_stale_or_crossed_depth_cannot_route(self):
+        self.assertEqual(self.read(snapshot(time.time() - 10)), ({}, {}))
+        invalid = snapshot()
+        invalid["markets"]["BTC-USD"][0]["asks"][0]["price"] = 100
+        self.assertEqual(self.read(invalid)[0]["BTC-USD"], [])
+
+    def test_cleartext_url_does_not_transmit_token(self):
+        with patch("cloud.live_prices.requests.get") as get:
+            self.assertEqual(
+                read_authorized_depth("http://example.org", "token"), ({}, {})
+            )
+            get.assert_not_called()

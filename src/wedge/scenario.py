@@ -104,27 +104,25 @@ def orders(router: Router, round_no: int, marks: dict, ts: int) -> list:
     return reports
 
 
-def expected_positions(fills, marks: dict) -> dict:
-    """Independent decimal average-cost replay, only for the synthetic benchmark."""
-    states = defaultdict(lambda: (Decimal(0), Decimal(0), Decimal(0)))
-    for fill in fills:
-        order = fill.order
-        key = order.book, order.symbol
-        qty, cost, realized = states[key]
-        trade = order.side * fill.last_qty
-        price = fill.accounting_price
-        total = qty + trade
-        if qty * trade >= 0:
-            cost += (abs(trade) * price).quantize(SCALE)
-        else:
-            closed = min(abs(qty), abs(trade))
-            allocated = (cost * closed / abs(qty)).quantize(SCALE)
-            proceeds = (closed * price).quantize(SCALE)
-            realized += (proceeds - allocated) * (1 if qty > 0 else -1)
-            cost -= allocated
-            if qty * total < 0:
-                cost = (abs(total) * price).quantize(SCALE)
-        states[key] = (total, cost, realized)
+def apply_fill(state, fill):
+    qty, cost, realized = state
+    trade = fill.order.side * fill.last_qty
+    price = fill.accounting_price
+    total = qty + trade
+    if qty * trade >= 0:
+        cost += (abs(trade) * price).quantize(SCALE)
+    else:
+        closed = min(abs(qty), abs(trade))
+        allocated = (cost * closed / abs(qty)).quantize(SCALE)
+        proceeds = (closed * price).quantize(SCALE)
+        realized += (proceeds - allocated) * (1 if qty > 0 else -1)
+        cost -= allocated
+        if qty * total < 0:
+            cost = (abs(total) * price).quantize(SCALE)
+    return total, cost, realized
+
+
+def mark_positions(states, marks):
     return {
         key: (
             qty,
@@ -135,3 +133,14 @@ def expected_positions(fills, marks: dict) -> dict:
         )
         for key, (qty, cost, realized) in states.items()
     }
+
+
+def expected_positions(fills, marks: dict) -> dict:
+    """Independent decimal average-cost replay, only for the synthetic benchmark."""
+    states = defaultdict(lambda: (Decimal(0), Decimal(0), Decimal(0)))
+    for fill in fills:
+        order = fill.order
+        key = order.book, order.symbol
+        qty, cost, realized = states[key]
+        states[key] = apply_fill((qty, cost, realized), fill)
+    return mark_positions(states, marks)

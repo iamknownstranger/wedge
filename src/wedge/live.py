@@ -712,17 +712,42 @@ def make_app(desk, export_token=None, export_venues=()):
             if not compare_digest(supplied.encode(), f"Bearer {export_token}".encode()):
                 raise web.HTTPUnauthorized(headers={"WWW-Authenticate": "Bearer"})
             now = time.time_ns()
-            fields = ("name", "live", "bid", "ask", "age_ms", "rtt_ms")
+            fields = (
+                "venue",
+                "name",
+                "live",
+                "bid",
+                "ask",
+                "age_ms",
+                "rtt_ms",
+                "fee_bps",
+                "spread_bps",
+                "updates_per_s",
+                "event_lag_ms",
+            )
             markets = {
                 symbol: [
-                    {field: row[field] for field in fields}
+                    {
+                        **{field: row[field] for field in fields},
+                        "revision": desk.market.books[symbol, row["venue"]][
+                            "received_ns"
+                        ],
+                        "bids": row["bids"][:10],
+                        "asks": row["asks"][:10],
+                    }
                     for row in desk.market.snapshot(symbol, now)
                     if row["venue"] in export_venues and row["live"]
                 ]
                 for symbol in desk.market.symbols
             }
             return web.json_response(
-                {"as_of_unix": now / 1e9, "markets": markets},
+                {
+                    "as_of_unix": now / 1e9,
+                    "markets": markets,
+                    "received_by_venue": {
+                        venue: desk.market.received[venue] for venue in export_venues
+                    },
+                },
                 dumps=lambda value: json.dumps(value, default=float),
                 headers={"Cache-Control": "private, no-store"},
             )

@@ -33,18 +33,7 @@ jobs:
           python-version: "3.12"
       - run: uv venv
       - run: uv pip install -r cloud/requirements.txt
-      - run: .venv/bin/python -m unittest tests.test_replay tests.test_cloud_live -v
-      - run: |
-          .venv/bin/python - <<'PY'
-          from unittest.mock import patch
-          from streamlit.testing.v1 import AppTest
-          with patch("cloud.live_prices.read_pools", return_value=None):
-              app = AppTest.from_file("cloud/app.py", default_timeout=15).run()
-              assert not app.exception, [exception.message for exception in app.exception]
-              app.radio[0].set_value("Paper replay").run()
-              assert not app.exception, [exception.message for exception in app.exception]
-              assert any(button.label == "Review route" for button in app.button)
-          PY
+      - run: .venv/bin/python -m unittest tests.test_replay tests.test_cloud_live tests.test_cloud_terminal -v
 
   rust:
     runs-on: ubuntu-latest

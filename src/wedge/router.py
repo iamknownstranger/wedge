@@ -21,7 +21,7 @@ class Quote:
     side: int
     price: Decimal
     size: Decimal
-    fee_bps: int
+    fee_bps: int | Decimal
     latency_us: int
 
     def effective(self) -> Decimal:
