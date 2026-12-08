@@ -11,6 +11,7 @@ from collections import Counter, OrderedDict, defaultdict, deque
 from dataclasses import replace
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from hashlib import sha256
+from secrets import compare_digest
 from uuid import uuid4
 
 import psycopg
@@ -682,7 +683,7 @@ async def local_request(request, handler):
     return await handler(request)
 
 
-def make_app(desk):
+def make_app(desk, export_token=None, export_venues=()):
     app = web.Application(client_max_size=4096, middlewares=[local_request])
     app.add_routes(
         [
@@ -696,6 +697,37 @@ def make_app(desk):
             ),
         ]
     )
+    if export_token:
+        if (
+            len(export_token) < 32
+            or not export_venues
+            or set(export_venues) - desk.market.fees.keys()
+        ):
+            raise ValueError(
+                "Market export requires a 32-character token and an explicit list of enabled venues."
+            )
+
+        async def market_snapshot(request):
+            supplied = request.headers.get("Authorization", "")
+            if not compare_digest(supplied.encode(), f"Bearer {export_token}".encode()):
+                raise web.HTTPUnauthorized(headers={"WWW-Authenticate": "Bearer"})
+            now = time.time_ns()
+            fields = ("name", "live", "bid", "ask", "age_ms", "rtt_ms")
+            markets = {
+                symbol: [
+                    {field: row[field] for field in fields}
+                    for row in desk.market.snapshot(symbol, now)
+                    if row["venue"] in export_venues and row["live"]
+                ]
+                for symbol in desk.market.symbols
+            }
+            return web.json_response(
+                {"as_of_unix": now / 1e9, "markets": markets},
+                dumps=lambda value: json.dumps(value, default=float),
+                headers={"Cache-Control": "private, no-store"},
+            )
+
+        app.router.add_get("/market-snapshot", market_snapshot)
     return app
 
 
@@ -738,7 +770,8 @@ async def serve(args):
             desk.record(row)
 
     await asyncio.to_thread(recover)
-    app = make_app(desk)
+    export_venues = tuple(os.environ.get("WEDGE_MARKET_EXPORT_VENUES", "").split())
+    app = make_app(desk, os.environ.get("WEDGE_MARKET_EXPORT_TOKEN"), export_venues)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", args.port).start()

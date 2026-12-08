@@ -69,3 +69,21 @@ class OrderApiTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual(bad_origin.status, 403)
         self.assertEqual(self.journal, [])
+
+    async def test_market_export_is_optional_authenticated_and_quote_only(self):
+        hidden = await self.client.get("/market-snapshot")
+        self.assertEqual(hidden.status, 404)
+        token = "market-export-token-at-least-32-bytes"
+        client = TestClient(TestServer(make_app(self.desk, token, ("kraken",))))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        self.assertEqual((await client.get("/market-snapshot")).status, 401)
+        response = await client.get(
+            "/market-snapshot", headers={"Authorization": f"Bearer {token}"}
+        )
+        self.assertEqual(response.status, 200)
+        body = await response.json()
+        self.assertGreater(body["as_of_unix"], 0)
+        (row,) = body["markets"]["BTC-USD"]
+        self.assertEqual(set(row), {"name", "live", "bid", "ask", "age_ms", "rtt_ms"})
+        self.assertEqual(row["name"], "Kraken")
