@@ -25,6 +25,14 @@ div[class*="st-key-panel_"] [data-testid="stVerticalBlock"]{gap:.65rem}
 .st-key-panel_ticket .st-key-ticket_side button:nth-of-type(2)[aria-pressed="true"]{
   border-color:#d3818f!important;background:#4a2535!important;color:#ffd3d9!important
 }
+.st-key-cloud_trade_layout div:is(.st-key-panel_market,.st-key-panel_ticket){
+  padding:.85rem
+}
+.st-key-cloud_ticket_actions button{
+  font-size:.875rem;line-height:1.2;height:2.3rem;min-height:2.3rem;
+  padding-inline:.3rem;white-space:nowrap
+}
+.st-key-cloud_ticket_actions .st-key-ticket_side button{flex:1 1 0}
 .w-brand{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.2rem 0 .4rem}
 .w-wordmark{display:flex;gap:.8rem;align-items:center}
 .w-logo{width:2.5rem;height:2.5rem;border:1px solid #3f7f75;border-radius:.65rem;background:#18353d;display:grid;place-items:center}
@@ -66,6 +74,7 @@ div[class*="st-key-panel_"] [data-testid="stVerticalBlock"]{gap:.65rem}
 @media(max-width:900px){
   [data-testid="stMainBlockContainer"]{padding:1.35rem 1rem 2.5rem}
   div[class*="st-key-panel_"]{padding:.72rem}
+  .st-key-cloud_trade_layout div:is(.st-key-panel_market,.st-key-panel_ticket){padding:.65rem}
   .w-value{font-size:.98rem}.w-lead .w-value{font-size:1.12rem}
 }
 @media(max-width:610px){

@@ -155,16 +155,33 @@ class TerminalTests(unittest.TestCase):
             self.assertFalse(app.exception)
             self.assertEqual(app.get("button_group")[0].value, "Trade")
             self.assertEqual(app.get("button_group")[1].value, "Price")
-            next(
-                button for button in app.button if button.label == "Review route"
-            ).click().run()
-            self.assertFalse(app.exception)
+            self.assertIsNone(app.number_input[1].value)
+            fake.return_value.snapshot.return_value = (
+                {SYMBOL: [book(revision=2, ask=105)]},
+                {"hyperliquid": 13},
+            )
             submit = next(
-                button for button in app.button if button.label == "Submit paper order"
+                button for button in app.button if button.label == "Submit order"
             )
             submit.click().run()
             self.assertFalse(app.exception)
             self.assertTrue(app.success)
+            desk = app.session_state["cloud_desk"]
+            (filled,) = desk.router.orders.values()
+            self.assertEqual(filled.status, "2")
+            self.assertEqual(filled.limit, Decimal(105))
+            app.number_input[1].set_value(98.0)
+            next(
+                button for button in app.button if button.label == "Review route"
+            ).click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(len(desk.router.orders), 1)
+            self.assertEqual(app.session_state["live_review"][1].limit, Decimal(98))
+            next(
+                button for button in app.button if button.label == "Use best ask"
+            ).click().run()
+            self.assertFalse(app.exception)
+            self.assertIsNone(app.number_input[1].value)
             app.get("button_group")[0].set_value("Portfolio").run()
             self.assertFalse(app.exception)
             self.assertTrue(

@@ -1,6 +1,7 @@
 """Live Community Cloud workspace using the Wedge terminal layout."""
 
 import os
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
@@ -40,68 +41,100 @@ def order_fields(container, settings, unit, qty, limit, prefix):
         "Limit · USD",
         float(settings.price_step),
         10_000_000.0,
-        max(float(settings.price_step), float(limit)),
+        None if limit is None else max(float(settings.price_step), float(limit)),
         step=float(settings.price_step),
         format=f"%.{settings.price_places}f",
         key=f"{prefix}_price",
+        placeholder="Best available" if limit is None else None,
+        required=limit is not None,
     )
-    return Decimal(f"{quantity:.8f}"), Decimal(f"{price:.{settings.price_places}f}")
+    return Decimal(f"{quantity:.8f}"), (
+        Decimal(f"{price:.{settings.price_places}f}") if price is not None else None
+    )
 
 
 def order_ticket(desk, symbol, venues, spot):
     market_view.heading("Order ticket", symbol.replace("-", "/"))
     settings = LIVE_INSTRUMENTS[symbol]
     unit = symbol.split("-")[0]
-    side_column, best = st.columns([1.15, 1], gap="small", vertical_alignment="bottom")
-    side = (
-        side_column.segmented_control(
-            "Side", ["Buy", "Sell"], default="Buy", key="ticket_side"
+    with st.container(key="cloud_ticket_actions"):
+        side_column, best = st.columns(
+            [2, 1], gap="small", vertical_alignment="center", wrap=False
         )
-        or "Buy"
-    )
+        side = (
+            side_column.segmented_control(
+                "Side",
+                ["Buy", "Sell"],
+                default="Buy",
+                key="ticket_side",
+                label_visibility="collapsed",
+                width="stretch",
+            )
+            or "Buy"
+        )
     buy = side == "Buy"
-    bid, ask, _ = market_view.top_quotes(venues)
-    reference = ask if buy else bid
-    if reference is None:
-        st.info("Orders require a fresh two-sided venue book.")
-        return
-
+    have_live_book = any(venue["live"] for venue in venues)
     scope = spot, symbol, side
     prefix = f"live_order_{spot}_{symbol}_{side}"
-    price_key = f"{prefix}_price"
-    limit_default = st.session_state.setdefault(
-        f"{prefix}_initial_limit", preset_limit(reference, settings.price_step, buy)
-    )
     best.button(
         "Use best ask" if buy else "Use best bid",
         on_click=st.session_state.__setitem__,
-        args=(price_key, preset_limit(reference, settings.price_step, buy)),
+        args=(f"{prefix}_price", None),
         width="stretch",
     )
     with st.form(prefix, border=False, enter_to_submit=False):
         qty, limit = order_fields(
-            st, settings, unit, settings.default_quantity, limit_default, prefix
+            st, settings, unit, settings.default_quantity, None, prefix
         )
         book_column, tif_column = st.columns(2)
         book = book_column.selectbox("Book", BOOKS, format_func=str.title)
         tif = tif_column.selectbox("Time in force", ("IOC", "GTC"))
         policy = st.selectbox("Routing policy", list(POLICIES))
-        review = st.form_submit_button("Review route", type="primary", width="stretch")
-    if review:
-        st.session_state["live_review"] = (
-            scope,
-            Order(
+        primary, secondary = st.columns([1.15, 1], gap="small")
+        submit = primary.form_submit_button(
+            "Submit order",
+            type="primary",
+            width="stretch",
+            disabled=not have_live_book or len(desk.router.orders) >= MAX_ORDERS,
+        )
+        review = secondary.form_submit_button(
+            "Review route", width="stretch", disabled=not have_live_book
+        )
+    if not have_live_book:
+        st.info("Orders require a fresh two-sided venue book.")
+    if submit or review:
+        try:
+            order = Order(
                 uuid4().hex,
                 book,
                 symbol,
                 1 if buy else -1,
                 qty,
-                limit,
+                limit if limit is not None else settings.price_step,
                 Route(POLICIES[policy]),
                 tif=tif,
-            ),
-        )
-        st.session_state.pop("live_receipt", None)
+            )
+            if limit is None:
+                prices = [q.price for q in desk.quotes(order) if q.side == order.side]
+                if not prices:
+                    raise ValueError(
+                        "No live depth is available for this side and routing policy."
+                    )
+                best_price = min(prices) if buy else max(prices)
+                order = replace(
+                    order,
+                    limit=Decimal(
+                        str(preset_limit(best_price, settings.price_step, buy))
+                    ),
+                )
+            if submit:
+                st.session_state["live_receipt"] = (scope, desk.submit(order))
+                st.session_state.pop("live_review", None)
+            else:
+                st.session_state["live_review"] = (scope, order)
+                st.session_state.pop("live_receipt", None)
+        except ValueError as exc:
+            st.warning(str(exc))
     if (receipt := st.session_state.get("live_receipt")) and receipt[0] == scope:
         order = desk.router.orders[receipt[1].order_id]
         st.success(
@@ -111,7 +144,6 @@ def order_ticket(desk, symbol, venues, spot):
     if not saved or saved[0] != scope:
         return
     order = saved[1]
-    preview = desk.preview(order)
     st.caption(
         f"{side} {order.quantity:f} {unit} · {order.limit:f} USD limit · {order.book.title()} · {order.tif}"
     )
@@ -123,32 +155,17 @@ def order_ticket(desk, symbol, venues, spot):
                 "All-in USD/unit": float(price) if price is not None else None,
                 "Fee · USD": float(fee),
             }
-            for name, (size, price, fee) in preview.items()
+            for name, (size, price, fee) in desk.preview(order).items()
         ],
         hide_index=True,
         width="stretch",
     )
-    if st.button(
-        "Submit paper order",
-        type="primary",
-        width="stretch",
-        disabled=(
-            len(desk.router.orders) >= MAX_ORDERS
-            or not desk.quotes(order)
-            or (order.tif == "IOC" and not preview["Selected route"][0])
-        ),
-    ):
-        try:
-            st.session_state["live_receipt"] = (scope, desk.submit(order))
-            st.session_state.pop("live_review")
-            st.rerun()
-        except ValueError as exc:
-            st.warning(str(exc))
 
 
 def trade(desk, symbol, venues, chart, spot):
     market_view.quote_strip(venues, symbol)
-    market, ticket = st.columns([1.63, 1], gap="medium")
+    with st.container(key="cloud_trade_layout"):
+        market, ticket = st.columns([1.63, 1], gap="small")
     with market.container(key="panel_market"):
         market_view.heading(
             "Liquidity depth" if chart == "Depth" else "Live quotes",
@@ -376,7 +393,7 @@ def live_terminal(workspace):
     symbols = tuple(LIVE_INSTRUMENTS) if spot else SYMBOLS
     symbol, chart = symbols[0], "Price"
     if workspace in {"Trade", "Venues"}:
-        instrument, view = st.columns([3, 2], gap="small")
+        instrument, view = st.columns([3, 2], gap="small", vertical_alignment="center")
         symbol = instrument.selectbox(
             "Instrument",
             symbols,
@@ -385,13 +402,14 @@ def live_terminal(workspace):
             key=f"trade_symbol_picker_{spot}",
         )
         if workspace == "Trade":
-            chart = (
-                view.segmented_control(
-                    "Chart",
-                    ["Price", "Depth"],
-                    default="Price",
-                    label_visibility="collapsed",
+            with view, st.container(horizontal=True, horizontal_alignment="right"):
+                chart = (
+                    st.segmented_control(
+                        "Chart",
+                        ["Price", "Depth"],
+                        default="Price",
+                        label_visibility="collapsed",
+                    )
+                    or "Price"
                 )
-                or "Price"
-            )
     live_workspace(workspace, symbol, chart, (url, token) if spot else None)
