@@ -1,6 +1,6 @@
 # Wedge
 
-Wedge is a local multi-venue paper trading and intraday portfolio risk platform. Live mode compares Kraken, Coinbase, Bitstamp, Bitfinex, and Gemini spot order books for ten instruments against USD, including BTC, ETH, SOL, XRP, DOGE, LTC, ADA, LINK, AVAX, and BCH. The benchmark mode replays a deterministic desk scenario across three simulated venues and verifies the financial results.
+Wedge is a multi-venue paper trade routing and execution platform with real-time multi-book P&L and risk. Live mode compares Kraken, Coinbase, Bitstamp, Bitfinex, and Gemini spot order books for ten instruments against USD, including BTC, ETH, SOL, XRP, DOGE, LTC, ADA, LINK, AVAX, and BCH. The benchmark mode replays a deterministic desk scenario across three simulated venues and verifies the financial results.
 
 The Wedge DBSP finance workload lives in `engine/`. The live venue feeds, paper router, reference feed, and dashboard live in `src/`. The Rust manifest pins the [IglooDB revision that extracted the generic Tundra workload API](https://github.com/igloodb/igloodb/commit/daff2afff77ac01d6a945c8c734f466be3c380d3). Cargo fetches it directly, including SlateDB checkpointing and the IglooDB query interfaces. Tundra runs the finance workload and IglooDB registers and serves its published risk tables.
 
@@ -79,6 +79,20 @@ WEDGE_REPLAY_PATH=.wedge/private-replay.json.gz .venv/bin/streamlit run cloud/ap
 
 The repository bundles synthetic data for the hosted showcase. Keep private captures outside `cloud/data/` and share captured or derived market data only where the venue terms or your license permit it. [Coinbase market-data terms](https://www.coinbase.com/legal/market_data) · [Gemini market-data agreement](https://www.gemini.com/legal/market-data-agreement)
 
+### Roll raw books at 90% disk usage
+
+Run the storage watcher on the broker host or in a container with access to the broker's mounted data volume. Point it at the live run ID, the actual broker filesystem, and an existing archive mount backed by independent storage capacity.
+
+```sh
+uv run --locked python -m scripts.roll_storage --run desk_live \
+  --broker 127.0.0.1:9092 --data-dir /mnt/kafka \
+  --archive-dir /mnt/wedge-archive --watch
+```
+
+The command reports its plan by default. Add `--apply` to enable archive and reclamation. At 90% usage or above, each cycle can archive up to 250,000 offsets from that run's single-partition raw venue-books topic. It keeps a 30-minute hot window by default. It fsyncs and verifies the gzip archive and checksum manifest before asking Kafka to advance the start offset. A verified archive can be reused after an interrupted run. The watcher logs its result every 60 seconds, including when the hot window leaves no eligible offsets.
+
+Rollover covers raw book records still retained by the broker. Execution reports, fills, reference events, and Tundra checkpoints are outside its scope. New raw book topics use smaller, time-bounded segments and ingestion uses Zstandard compression. Offset reclamation is immediate at the broker API, while physical space is released as the broker removes eligible segments. The raw book topic policy and other producers on the volume affect how quickly usage falls. The Community Cloud app keeps a bounded replay and current quotes, so this watcher belongs with the live Wedge backend. [Kafka topic settings](https://kafka.apache.org/44/configuration/topic-configs/)
+
 ## Run Wedge locally
 
 Use Python 3.11–3.13, uv, Rust 1.96, a C build toolchain, and Docker Compose. For GCC 15, export `CFLAGS=-std=gnu17` before building. You can also point Wedge at an existing Kafka-compatible broker and a development PostgreSQL instance.
@@ -129,7 +143,7 @@ Public feeds use no API credentials. The default modeled fees, in basis points, 
 - Average-cost P&L includes venue fees through the fee-adjusted execution price. Reports retain the actual execution price and fee. Net exposure is signed marked notional. Gross exposure sums absolute marked positions before the hierarchy rolls up. An independent decimal replay checks position quantities, realized and unrealized P&L, and desk gross and net exposure.
 - Polars reads the in-process numeric Arrow buffers without a Python row conversion, computes 60-second trade VWAP and sample volatility of log midpoint returns, then publishes results through Flight. Broker serialization and the network hop still copy data. The Flight market signal table is session-local. The DBSP risk tables rehydrate from disk.
 - The default run sends all L1 ticks through Tundra. `--conflate-marks` retains each full L1 batch in Kafka and publishes only the round's closing mark per instrument to Tundra, while Polars still sees the full tape. The report distinguishes L1 ticks from finance marks.
-- The benchmark measures p50, p95, and p99 from mark submission until the risk view returns that mark over an existing PG wire connection. This includes broker delivery, the durable checkpoint, and the fresh query. Warm PG wire SELECT latency is measured separately after convergence. The throughput metric covers the closed-loop scenario, including signals and checkpoint waits.
+- The benchmark measures p50, p95, and p99 from mark submission until the risk view returns that mark over an existing PG wire connection. This includes broker delivery, the durable checkpoint, and the fresh query. After convergence, it separately times 60 risk SELECTs each over existing PG wire and Flight SQL connections, plus 60 MCP calls that count the risk rows over HTTP. The throughput metric covers the closed-loop scenario, including signals and checkpoint waits.
 - The 50 ms p99 ingest-to-query target remains open. This benchmark checkpoints before publishing and the pinned SlateDB default flush interval is 100 ms. Run reports and execution traces are in `.wedge/<run>/`.
 
 ### Interview walkthrough
@@ -152,6 +166,8 @@ Both runs used the extracted Wedge engine in a Rust debug build on the same ARM6
 | Closing marks | 19,200 | 50 | 980 | 1,183.52 ms | 17.14 ms |
 
 The p99 values are estimates from 25 mark updates and 60 warm queries per run. The durable path remains above its 50 ms p99 goal.
+
+A separate 30-round closing-marks run checked all three serving interfaces on the same local stack. It processed 7,680 L1 ticks and 720 L2 levels, reconciled 190 fills to six positions and ten rollups, and wrote an Iceberg snapshot. Across 60 samples per serving interface, p99 was 5.88 ms for PG wire risk SELECTs, 6.14 ms for Flight SQL risk SELECTs fetched through ADBC, and 5.90 ms for MCP risk count calls. Checkpointed mark-to-PG visibility measured 753.16 ms p99 across 30 updates.
 
 ### Replay after a circuit change
 

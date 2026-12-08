@@ -15,6 +15,7 @@ class KafkaPublisher:
                     "OPENDEX_BROKER", os.getenv("OPENALPHA_BROKER", "localhost:9092")
                 ),
                 "enable.idempotence": True,
+                "compression.type": "zstd",
                 "linger.ms": 20,
                 "queue.buffering.max.messages": 100000,
                 "queue.buffering.max.kbytes": 65536,

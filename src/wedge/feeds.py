@@ -85,7 +85,20 @@ class Feed:
         self.errors = []
         if create:
             admin = AdminClient({"bootstrap.servers": broker})
-            topics = [NewTopic(self.prefix + name, 1, 1) for name in TOPICS]
+            topics = [
+                NewTopic(
+                    self.prefix + name,
+                    1,
+                    1,
+                    config={
+                        "segment.bytes": str(64 * 1024 * 1024),
+                        "segment.ms": "300000",
+                    }
+                    if name == "venue_books"
+                    else {},
+                )
+                for name in TOPICS
+            ]
             for future in admin.create_topics(topics, request_timeout=10).values():
                 try:
                     future.result()

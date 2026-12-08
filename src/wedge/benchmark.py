@@ -350,6 +350,12 @@ def execute(args, feed: Feed) -> dict:
     with dbapi.connect(args.flight, autocommit=True) as conn, conn.cursor() as cur:
         cur.execute(RISK_SQL)
         rollups = cur.fetch_arrow_table()
+        flight_select_ms = []
+        for _ in range(60):
+            query_start = perf_counter()
+            cur.execute(RISK_SQL)
+            cur.fetch_arrow_table()
+            flight_select_ms.append((perf_counter() - query_start) * 1000)
     view = pl.read_database_uri(POSITION_SQL, args.flight, engine="adbc")
     if view.rows() != actual:
         raise RuntimeError("Positions differ between Flight SQL and PG wire")
@@ -360,8 +366,15 @@ def execute(args, feed: Feed) -> dict:
         != signal_rows
     ):
         raise RuntimeError("Incomplete market signal publication")
-    if len(pg_rollups) != len(rollups) or mcp_risk(args.mcp) != len(rollups):
+    if len(pg_rollups) != len(rollups):
         raise RuntimeError("Risk view count differs across PG wire, Flight SQL and MCP")
+    mcp_count_ms = []
+    for _ in range(60):
+        query_start = perf_counter()
+        count = mcp_risk(args.mcp)
+        mcp_count_ms.append((perf_counter() - query_start) * 1000)
+        if count != len(rollups):
+            raise RuntimeError("MCP risk view count differs from Flight SQL")
     session = datetime.fromtimestamp(end_ts / 1_000_000, tz=UTC).date()
     snapshot_id = close_session(root / "iceberg", args.run, session, rollups)
     result = {
@@ -376,6 +389,8 @@ def execute(args, feed: Feed) -> dict:
         "checkpointed_mark_to_pg_ms": percentile(latencies),
         "latency_samples": len(latencies),
         "warm_pg_risk_select_ms": percentile(pg_select_ms),
+        "warm_flight_risk_select_ms": percentile(flight_select_ms),
+        "mcp_risk_count_ms": percentile(mcp_count_ms),
         "sub_50ms_p99": percentile(latencies)["p99"] < 50,
         "tick_rows_per_second": round(counts["ticks"] / elapsed, 1),
         "scenario_seconds": round(elapsed, 3),
