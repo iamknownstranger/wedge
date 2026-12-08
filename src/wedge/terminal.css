@@ -7,6 +7,9 @@
 [data-testid="stMainBlockContainer"]{max-width:1540px;padding:1.65rem 2.15rem 3rem}
 .st-key-desk_nav{border-bottom:1px solid var(--line);padding-bottom:.6rem}
 .st-key-desk_nav button{white-space:nowrap}
+.st-key-desk_persona [role="group"]{height:2rem}
+.st-key-desk_persona [role="combobox"]{height:100%;padding-block:0;font-size:1rem}
+.st-key-desk_persona [role="group"] button{height:100%;min-height:0}
 .st-key-desk_nav [aria-pressed="true"],.st-key-trade_symbol [aria-pressed="true"]{
   color:var(--mint)!important;border-color:#548c82!important;background:#173138!important
 }

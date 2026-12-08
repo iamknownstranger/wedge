@@ -57,15 +57,53 @@ Deploy repository `iamknownstranger/wedge`, branch `main`, and entrypoint `cloud
 
 One shared feed worker per app process serves all sessions. The full roster opens up to nine sockets and two single-request HTTPS polling loops. Each displayed book keeps ten levels per side, incremental books have a hard level cap, and charts send the latest five minutes. The worker disconnects after two minutes without a viewer requesting snapshots. The optional `WEDGE_CLOUD_VENUES` setting accepts a comma-separated subset of `hyperliquid,dydx,lighter,extended,paradex,aevo`.
 
-Orders can route by all-in cost, lowest measured WebSocket RTT, lowest fee, or visible depth. The fee column shows modeled taker fees. Stale books are excluded from routing. The paper desk supports IOC, working GTC, amendment and cancel, execution reports, fee-inclusive average-cost P&L, and net/gross exposure by book. The perpetual simulator omits funding, leverage, and liquidation. [Hyperliquid](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions) · [dYdX](https://docs.dydx.exchange/api_integration-clients/socket_client) · [Lighter](https://lighterpedia.com/guides/trading/lighter-websocket-guide) · [Extended](https://api.docs.extended.exchange/#order-book-stream) · [Paradex](https://docs.paradex.trade/api/prod/markets/get-orderbook) · [Aevo](https://api-docs.aevo.xyz/)
+### Desk workspaces
 
-The hosted process retains bounded market state in memory and writes no live tape. Paper orders, marks, and positions belong to the active Streamlit session. GTC is evaluated on fresh sampled depth while a live workspace is open. The native stack below runs Kafka, Tundra and IglooDB for durable journal replay, incremental risk, and Iceberg snapshots.
+| Persona | Workspace |
+| --- | --- |
+| Trader / PM | Markets, parent and child executions, route preview, book P&L, and venue inventory. |
+| Quant / Strategy | The reference bot floor, transaction costs and markouts, and a strategy replay sandbox. |
+| Risk Manager | Firm, desk, PM, book and strategy rollups, utilization, stress tests, risk events and kill controls. |
+| Desk Ops / SRE | Venue health, RTT, reported sequence gaps, and simulated venue outages. The native workspace also exposes Kafka and checkpoint lag. |
+
+Community Cloud uses one shared market-data worker per process and one bounded paper desk per session. Switching personas does not create a new book or feed worker. The full Kafka, Tundra and IglooDB pipeline runs on the native backend.
+
+The bot floor starts enabled. `stat_arb` trades cross-venue discrepancies that clear modeled taker fees. Two-leg fills are independent and can leave inventory. `mm_passive` refreshes post-only quotes with inventory skew. `exec_rebal` sends scheduled TWAP parents. Pause individual bots in the hosted Quant workspace or set `WEDGE_BOT_FLOOR=off` to disable boot activity.
+
+The strategy sandbox runs or steps a sampled L2 tape at 1×, 10×, or maximum speed. A branch reconstructs the same prefix, applies a book-notional override, and compares transaction costs, P&L and unannualized sample Sharpe. Live and replay use the same paper OMS, gateway and routing logic. The bundled tape lacks intra-frame events, and branches remain in memory.
+
+### Paper OMS, risk and smart execution
+
+The live Streamlit terminal runs the paper order flow through the OMS, pre-trade risk gateway, venue child scheduler, and fee-inclusive position ledger. In **Trade**, choose an execution algorithm and submit the parent order. **Review route** estimates executable depth and costs from the current books. **Orders** shows the parent blotter, child venue and queue, and execution reports. **Portfolio** reflects fills, average-cost P&L, and book exposures.
+
+| Ticket selection | Paper execution |
+| --- | --- |
+| Direct · IOC | Slices eligible depth across fresh venues using all-in cost, measured RTT, taker fee, or executable depth. Each child fills from its venue's book at arrival and cancels its residual. |
+| Direct · FOK | Checks all assigned venue quantities together at the last child's modeled arrival. If any venue lacks its assigned quantity, the parent cancels without a fill. This models coordinated paper execution across venues. |
+| Direct · GTC or Post-only | Works a limit order. A post-only child rejects if its limit crosses at arrival. Working children join behind estimated displayed depth and earlier paper orders. |
+| TWAP, VWAP, POV | Sends IOC clips over a configured window. TWAP uses even cumulative targets. VWAP builds a Polars profile from the trailing 60 seconds of observed trade volume. POV caps cumulative fills at the configured share of volume observed after submission. |
+| Iceberg | Shows one clip at a time. Each replenishment gets a new venue child and queue position. |
+
+The gateway applies the global, PM, and book limits before routing and rechecks working risk against current marks. It reserves each side of outstanding orders independently, so opposing open orders cannot conceal projected exposure. Defaults at each scope are a 500 bps price collar, $250,000 single-order notional, $1 million net exposure, $2 million gross exposure, 30 new orders or amendments per minute, and 20 working parents. In **Orders → Pre-trade risk and kill switches**, **Reduce only** and **Halted** immediately cancel all working parents and children in scope. Reduce only allows orders that close held positions up to the unreserved position size. The most restrictive mode applies.
+
+The public perpetual desk evaluates a child against current L2 after half of its venue's measured WebSocket RTT, plus optional jitter. A background scheduler runs while the viewer is active. Passive children use deduplicated Hyperliquid and dYdX trade prints where available, and infer queue progress from visible depletion on L2-only venues. The simulator keeps a bounded ledger in each browser session and uses modeled maker fees, rebates, and taker tiers. Funding, margin, liquidation, and durable OMS recovery are outside this simulator. The native Kafka/Tundra/IglooDB path keeps its own durable execution journal and risk pipeline. [Hyperliquid trade subscription](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions) · [dYdX trade subscription](https://docs.dydx.xyz/interaction/data/feeds)
+
+Set the following through environment variables or Streamlit secrets. Omitted scopes and fields retain their defaults.
+
+| Setting | Example |
+| --- | --- |
+| `WEDGE_RISK_LIMITS` | `{"macro":{"order_usd":75000,"collar_bps":200},"pm-stone":{"gross_usd":400000}}` |
+| `WEDGE_FEE_SCHEDULES` | `{"hyperliquid":{"maker_bps":"-0.5","taker_tiers":[[0,"4.5"],[100000,"3.5"]]}}` |
+| `WEDGE_PAPER_FALLBACK_RTT_MS` | `50` |
+| `WEDGE_PAPER_JITTER_MS` | `0` |
+
+Fee tiers use cumulative simulated USD notional per session and venue. Lowest-latency routing requires a live measured RTT. Other routing policies use the configured fallback for venues without one.
 
 ### Optional authorized spot books
 
 Set `WEDGE_MARKET_EXPORT_TOKEN` on the live Wedge worker to a random secret of at least 32 characters and set `WEDGE_MARKET_EXPORT_VENUES` to a space-separated allowlist of venues you have permission to display. This activates the bearer-authenticated `GET /market-snapshot` endpoint with up to ten displayed levels per side. Keep the worker on loopback and expose only that exact GET path through an HTTPS reverse proxy. Forward the authorization header and set the upstream Host to `127.0.0.1`.
 
-In Community Cloud app settings, set `WEDGE_LIVE_BOOK_URL` to the HTTPS endpoint and `WEDGE_LIVE_BOOK_TOKEN` to the same secret. This enables a separate Spot desk covering the worker's configured venues. When the feed is stale or unreachable, the Spot desk pauses live fills and marks existing positions using their last available prices. The public perpetual desk remains available through the market selector.
+In Community Cloud app settings, set `WEDGE_LIVE_BOOK_URL` to the HTTPS endpoint and `WEDGE_LIVE_BOOK_TOKEN` to the same secret. This enables a separate Spot desk covering the worker's configured venues. With Kraken, Coinbase, and Bitstamp in the allowlist, the same OMS can split across all three. If Kraken export is enabled, its public trade subscription supplies spot VWAP, POV, and Kraken queue evidence. The spot desk matches on the HTTPS snapshot cadence. When the feed is stale or unreachable, the desk pauses live fills and uses last available position marks. [Kraken trade subscription](https://docs.kraken.com/exchange/api-reference/spot-websocket-v2/trade)
 
 **Replay** is a separate workspace with a bundled synthetic 15-minute tape for ten USD spot instruments. It keeps 90 sampled frames and up to five displayed levels per side. Visitors can scrub the tape, compare simulated routes, submit paper IOC orders, and inspect executions and average-cost P&L. Live and replay portfolios are independent.
 
@@ -140,6 +178,23 @@ Public feeds use no API credentials. The default modeled fees, in basis points, 
 
 **WebSocket RTT** measures ping-to-pong time from the Wedge host. **Feed delay** measures exchange event timestamp to local receipt when the exchange provides a timestamp. **Quote age** tracks time since receipt. Execution excludes quotes older than five seconds. The latency policy also requires an observed RTT. Live orders settle in the paper simulator. Fresh composite marks and paper fills feed the dedicated Tundra risk service through Kafka.
 
+### Native desk API
+
+The native paper OMS commits parent, child and fill events through the Kafka transaction before sending committed reports to subscribers. Fills use the Tundra Arrow contract. Recovery rebuilds inventory and cancels working parents because prior venue queue position cannot be reconstructed. `WEDGE_NATIVE_PAPER=off` selects the legacy IOC/GTC adapter.
+
+Set `WEDGE_DESK_ACCESS` to a JSON map from bearer tokens of at least 32 ASCII characters to identities. Supported identities are `{"role":"pm","name":"pm-stone"}`, `{"role":"cro"}`, and `{"role":"ops"}`. PMs are scoped to the books listed in the service's reference configuration. Risk managers have firm reads and switch controls. Operations has feed and chaos controls. Use `WEDGE_DESK_TOKEN` for the native Streamlit service identity. The single-user loopback setup permits access when the map is absent. Keep direct IglooDB credentials and listeners private.
+
+| Interface | Contract |
+| --- | --- |
+| `GET /venues`, `GET /activity` | Current L2, working orders and committed execution reports. |
+| `POST /orders`, `POST /orders/{id}/amend`, `POST /orders/{id}/cancel` | Paper parents and optional algorithm parameters. Submit accepts an idempotency key. |
+| `GET /stream?after=0` | WebSocket snapshots and filtered committed reports with a resume cursor and bounded-window gap flag. |
+| `POST /fix` | FIX-tagged JSON NewOrderSingle. The report stream returns FIX-style execution reports. |
+| `GET /risk/read/{view}` | Allowlisted IglooDB MCP queries for positions, rollups and breaches. Monetary values use decimal strings. |
+| `POST /risk/mode`, `POST /ops/chaos` | Scoped risk controls and bounded paper venue outages. |
+
+The asynchronous Python client lives in `src/wedge/sdk.py`. Rust clients can use the same HTTP and WebSocket contracts. The FIX adapter uses JSON over HTTP with no standalone FIX TCP session. The native Copilot uses existing authenticated MCP query tools. The hosted Copilot answers fixed analyses from the session ledger and computes exact decimal stress and P&L attribution.
+
 ### Read the risk views
 
 - **Flight SQL through Polars** uses `pl.read_database_uri("SELECT * FROM book_pnl_rollup", "flightsql://127.0.0.1:50054?transport=tcp", engine="adbc")`.
@@ -154,8 +209,8 @@ Public feeds use no API credentials. The default modeled fees, in basis points, 
 - Average-cost P&L includes venue fees through the fee-adjusted execution price. Reports retain the actual execution price and fee. Net exposure is signed marked notional. Gross exposure sums absolute marked positions before the hierarchy rolls up. An independent decimal replay checks position quantities, realized and unrealized P&L, and desk gross and net exposure.
 - Polars reads the in-process numeric Arrow buffers without a Python row conversion, computes 60-second trade VWAP and sample volatility of log midpoint returns, then publishes results through Flight. Broker serialization and the network hop still copy data. The Flight market signal table is session-local. The DBSP risk tables rehydrate from disk.
 - The default run sends all L1 ticks through Tundra. `--conflate-marks` retains each full L1 batch in Kafka and publishes only the round's closing mark per instrument to Tundra, while Polars still sees the full tape. The report distinguishes L1 ticks from finance marks.
-- The benchmark measures p50, p95, and p99 from mark submission until the risk view returns that mark over an existing PG wire connection. This includes broker delivery, the durable checkpoint, and the fresh query. After convergence, it separately times 60 risk SELECTs each over existing PG wire and Flight SQL connections, plus 60 MCP calls that count the risk rows over HTTP. The throughput metric covers the closed-loop scenario, including signals and checkpoint waits.
-- The 50 ms p99 ingest-to-query target remains open. This benchmark checkpoints before publishing and the pinned SlateDB default flush interval is 100 ms. Run reports and execution traces are in `.wedge/<run>/`.
+- The benchmark measures p50, p95, and p99 from mark submission until the risk view returns that mark over an existing PG wire connection. This includes broker delivery and the fresh query. In durable mode it also includes the checkpoint. After convergence, it separately times 60 risk SELECTs each over existing PG wire and Flight SQL connections, plus 60 MCP calls that count the risk rows over HTTP. The throughput metric covers the closed-loop scenario, including signals and checkpoint waits.
+- Durable publication remains the default. `WEDGE_PUBLISH_MODE=optimistic` publishes Arrow views before SlateDB durability. The `wedge_publication` table exposes visible and durable epochs and both watermark pairs. Optimistic mode captures DBSP's logical input state and commits SlateDB asynchronously. Kafka acknowledges only the captured durable offsets. The speculative window is bounded at 4,096 events, and `WEDGE_CHECKPOINT_INTERVAL_MS` defaults to 250. Run reports and execution traces are in `.wedge/<run>/`.
 
 ### Interview walkthrough
 
@@ -165,7 +220,7 @@ Public feeds use no API credentials. The default modeled fees, in basis points, 
 | Data engineer or high-throughput systems developer | Run the same benchmark with and without `--conflate-marks`. Inspect the Pipeline tab and both run reports. | Raw venue topics, typed Arrow IPC, Kafka acknowledgements, event-time watermarks, exact decoupling of raw ticks from risk marks, plus p50/p95/p99 for a stated workload. |
 | Data platform engineer | Trace a committed fill through Tundra to IglooDB. Restart the process, query the recovered view over Flight SQL or PG wire, and open the benchmark's Iceberg snapshot. | Transactional execution journal, durable offsets, state hydration, the workload/plugin boundary, query contracts, and a reproducible close. |
 
-The simulator takes displayed L2 liquidity up to the limit. It does not model queue position, hidden liquidity, or venue matching-engine round trips. The priority based on executable depth prefers the venue with the largest visible capacity within the order's limit. Use `--batch` and `--rounds` consistently when comparing pipeline configurations, and report query-only latency separately from durable data freshness.
+The legacy benchmark uses displayed L2 liquidity up to the limit. The native and hosted paper OMS model queue position, maker fees and a venue delay. Routing by executable depth prefers larger visible capacity within the limit. Use `--batch` and `--rounds` consistently when comparing pipeline configurations, and report query-only latency separately from durable data freshness.
 
 ### Local benchmark results
 
@@ -180,9 +235,11 @@ The p99 values are estimates from 25 mark updates and 60 warm queries per run. T
 
 A separate 30-round closing-marks run checked all three serving interfaces on the same local stack. It processed 7,680 L1 ticks and 720 L2 levels, reconciled 190 fills to six positions and ten rollups, and wrote an Iceberg snapshot. Across 60 samples per serving interface, p99 was 5.88 ms for PG wire risk SELECTs, 6.14 ms for Flight SQL risk SELECTs fetched through ADBC, and 5.90 ms for MCP risk count calls. Checkpointed mark-to-PG visibility measured 753.16 ms p99 across 30 updates.
 
+On the optimistic path, two 30-round runs each processed 7,680 L1 ticks. Closing marks produced **27.14 ms visible mark-to-PG p99**. Passing every L1 tick into finance produced **220.37 ms p99**. These results measure visibility. The durable watermark reached the final visible epoch in both runs.
+
 ### Replay after a circuit change
 
-The DBSP circuit moved from IglooDB into Catalyst. DBSP rejected checkpoints written by the old circuit, so replay is the migration path. Keep the original state files. Verify all required Kafka input history is retained, then start the new engine with the same `WEDGE_RUN` and a fresh `WEDGE_STATE` directory and `WEDGE_KAFKA_GROUP`. A larger `WEDGE_CHECKPOINT_BATCHES` value can speed historical replay. Return to the default of one after catch-up so live updates publish promptly. The paper desk separately restores working orders from committed execution reports.
+The DBSP circuit moved from IglooDB into Catalyst. DBSP rejected checkpoints written by the old circuit, so replay is the migration path. Keep the original state files. Verify all required Kafka input history is retained, then start the new engine with the same `WEDGE_RUN` and a fresh `WEDGE_STATE` directory and `WEDGE_KAFKA_GROUP`. A larger `WEDGE_CHECKPOINT_BATCHES` value can speed historical replay. Return to the default of one after catch-up so live updates publish promptly. The native OMS rebuilds committed paper positions from its execution journal and cancels recovered working parents.
 
 ### Order submission and deployment limits
 

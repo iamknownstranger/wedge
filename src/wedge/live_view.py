@@ -2,6 +2,7 @@
 
 import csv
 import json
+import os
 from datetime import UTC, datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from html import escape
@@ -17,6 +18,8 @@ from .instruments import LIVE_INSTRUMENTS
 
 def get(url, path, data=None, *, request_key=None):
     headers = {"Content-Type": "application/json"} if data is not None else {}
+    if token := os.environ.get("WEDGE_DESK_TOKEN"):
+        headers["Authorization"] = f"Bearer {token}"
     if request_key is not None:
         headers["Idempotency-Key"] = request_key
     request = Request(
@@ -57,7 +60,7 @@ def set_price(key, price):
         st.session_state[key] = price
 
 
-def ticket(url, venues, symbol):
+def ticket(url, venues, symbol, *, books=("macro", "hedge", "relative"), parents=False):
     fresh = [v for v in venues if v["live"]]
     side = (
         st.segmented_control(
@@ -110,6 +113,15 @@ def ticket(url, venues, symbol):
         args=(price_key, preset_limit(sweep, instrument.price_step, buy)),
     )
 
+    algo = (
+        st.selectbox("Execution", ("Direct", "TWAP", "VWAP", "POV", "Iceberg"))
+        if parents
+        else "Direct"
+    )
+    tifs = {
+        "Direct": ("IOC", "GTC", "FOK", "POST_ONLY") if parents else ("IOC", "GTC"),
+        "Iceberg": ("GTC", "POST_ONLY"),
+    }.get(algo, ("IOC",))
     with st.form(f"live_order_{symbol}_{side}", enter_to_submit=False, border=False):
         qty_col, price_col = st.columns(2, gap="small")
         qty = qty_col.number_input(
@@ -130,14 +142,29 @@ def ticket(url, venues, symbol):
         )
         policy = st.selectbox("Routing policy", list(POLICIES))
         book_col, tif_col = st.columns(2, gap="small")
-        book = book_col.selectbox(
-            "Book", ["macro", "hedge", "relative"], format_func=str.title
-        )
+        book = book_col.selectbox("Book", books, format_func=str.title)
         tif = tif_col.selectbox(
             "Time in force",
-            ["IOC", "GTC"],
-            help="IOC cancels any remainder. GTC keeps it working.",
+            tifs,
+            format_func=lambda value: "Post-only" if value == "POST_ONLY" else value,
         )
+        schedule = {}
+        if algo in {"TWAP", "VWAP", "POV"}:
+            duration, interval = st.columns(2)
+            schedule["duration"] = duration.number_input("Duration · s", 1, 3600, 60)
+            schedule["interval"] = interval.number_input(
+                "Slice interval · s", 1, 3600, 5
+            )
+        if algo == "POV":
+            schedule["participation"] = str(
+                st.number_input("Participation · %", 0.1, 100.0, 10.0) / 100
+            )
+        if algo == "Iceberg":
+            schedule["display"] = str(
+                st.number_input(
+                    "Display size", min_value=0.00000001, value=0.001, format="%.8f"
+                )
+            )
         review = st.form_submit_button("Review route", width="stretch", type="primary")
     if review:
         st.session_state.pop(review_key, None)
@@ -153,6 +180,8 @@ def ticket(url, venues, symbol):
                 limit=f"{limit:.{places}f}",
                 policy=POLICIES[policy],
                 tif=tif,
+                algo=algo,
+                **schedule,
             )
             try:
                 st.session_state[review_key] = (
@@ -231,7 +260,7 @@ def review_order(url, symbol, order, outcome, request_key, fresh):
             "Fee · USD": st.column_config.NumberColumn(format="$%.4f"),
         },
     )
-    if plan["fills"]:
+    if plan.get("fills"):
         with st.expander("Planned venue fills"):
             st.dataframe(plan["fills"], hide_index=True, width="stretch")
     if order["tif"] == "IOC" and not fillable:
@@ -243,7 +272,11 @@ def review_order(url, symbol, order, outcome, request_key, fresh):
         type="primary",
         width="stretch",
         key=f"confirm_{symbol}",
-        disabled=order["tif"] == "IOC" and (not fresh or not fillable),
+        disabled=(
+            order["tif"] == "IOC"
+            and order.get("algo", "Direct") == "Direct"
+            and (not fresh or not fillable)
+        ),
         on_click=submit,
         args=(url, symbol, order, request_key),
     )
@@ -268,8 +301,24 @@ def orders(url):
         st.warning(str(exc))
         return
     working = activity["working"]
-    transitions = {"0": "New", "4": "Canceled", "5": "Replaced", "F": "Trade"}
-    statuses = {"0": "Working", "1": "Partially filled", "2": "Filled", "4": "Canceled"}
+    transitions = {
+        "0": "New",
+        "4": "Canceled",
+        "5": "Replaced",
+        "F": "Trade",
+        "8": "Rejected",
+        "9": "Replace rejected",
+        "A": "Child sent",
+        "W": "Child resting",
+        "D": "Child closed",
+    }
+    statuses = {
+        "0": "Working",
+        "1": "Partially filled",
+        "2": "Filled",
+        "4": "Canceled",
+        "8": "Rejected",
+    }
     st.subheader("Working orders")
     if working:
         st.dataframe(
@@ -338,8 +387,11 @@ def orders(url):
             "Order": row["37"],
             "Book": row["1"],
             "Instrument": row["55"],
-            "Event": transitions[row["150"]],
-            "Status": statuses[row["39"]],
+            "Event": transitions.get(row["150"], row["150"]),
+            "Child": row.get("child_id") or "",
+            "Liquidity": row.get("liquidity") or "",
+            "Reason": row.get("reason") or "",
+            "Status": statuses.get(row["39"], row["39"]),
             "Venue": row["30"].title() if row["30"] else None,
             "Last fill": float(row["32"]),
             "Cumulative fill": float(row["14"]),
@@ -348,11 +400,11 @@ def orders(url):
             "Fee (USD)": float(row["fee"]),
             "Policy": row["policy"],
             "WS RTT (ms)": row.get("ws_rtt_ms"),
-            "Time in force": "GTC" if row["59"] == "1" else "IOC",
+            "Time in force": row.get("tif", "GTC" if row["59"] == "1" else "IOC"),
         }
         for row in source
         if (symbol == "All instruments" or row["55"] == symbol)
-        and (kind == "All events" or transitions[row["150"]] == kind)
+        and (kind == "All events" or transitions.get(row["150"]) == kind)
     ]
     if not rows:
         st.caption("No execution reports match these filters.")
@@ -383,6 +435,9 @@ def orders(url):
             "Status",
             "Book",
             "Order",
+            "Child",
+            "Liquidity",
+            "Reason",
         ],
         column_config={
             "UTC time": st.column_config.DatetimeColumn(
@@ -421,5 +476,8 @@ def pipeline(url):
         st.caption(
             f"Most recent mark watermark acknowledged by Kafka · {stamp:%H:%M:%S.%f} UTC"
         )
+    if data.get("consumer_lag"):
+        st.subheader("Kafka consumer lag")
+        st.dataframe(data["consumer_lag"], hide_index=True, width="stretch")
     if data["execution_paused"]:
         st.warning("Paper order publication paused.")

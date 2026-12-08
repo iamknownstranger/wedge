@@ -12,7 +12,10 @@ use tundra_core::{
     pipeline::{PipelineConfig, TundraPipeline},
     workload::WorkloadFactory,
 };
-use wedge_engine::{FinanceWorkloadConfig, Relation};
+use wedge_engine::{
+    optimistic::{status_schema, Optimistic, STATUS},
+    FinanceWorkloadConfig, Relation,
+};
 
 fn setting(name: &str, default: &str) -> String {
     env::var(name).unwrap_or_else(|_| default.to_owned())
@@ -36,17 +39,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .map_err(|()| io::Error::other("invalid checkpoint directory"))?;
 
     let workload = FinanceWorkloadConfig::new("USD", state.join("dbsp"));
-    let tables = LiveTableSet::try_new(workload.output_schemas())?;
+    let mode = setting("WEDGE_PUBLISH_MODE", "durable");
+    let optimistic = match mode.as_str() {
+        "optimistic" => true,
+        "durable" => false,
+        _ => return Err("WEDGE_PUBLISH_MODE must be durable or optimistic".into()),
+    };
+    let period = Duration::from_millis(setting("WEDGE_CHECKPOINT_INTERVAL_MS", "250").parse()?);
+    let mut schemas = workload.output_schemas();
+    if optimistic {
+        schemas.insert(STATUS.to_owned(), status_schema());
+    }
+    let tables = LiveTableSet::try_new(schemas)?;
     let engine = DataFusionEngine::empty()?;
     engine.register_live_tables(&tables)?;
     let context = engine.ctx.clone();
-    let mut pipeline = TundraPipeline::open(
-        PipelineConfig::new(checkpoint_batches),
-        SlateCheckpointStore::open(&url).await?,
-        &workload,
-        tables,
-    )
-    .await?;
+    let store = SlateCheckpointStore::open(&url).await?;
 
     let mut kafka = ClientConfig::new();
     kafka
@@ -94,8 +102,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
         pg.local_addr()?,
         flight.local_addr()?
     );
+    let ingest = async {
+        if optimistic {
+            let mut pipeline = Optimistic::open(store, &workload, tables).await?;
+            pipeline.run(&mut source, period).await
+        } else {
+            let mut pipeline = TundraPipeline::open(
+                PipelineConfig::new(checkpoint_batches),
+                store,
+                &workload,
+                tables,
+            )
+            .await?;
+            pipeline.run(&mut source).await.map(|_| ())
+        }
+    };
     tokio::select! {
-        result = pipeline.run(&mut source) => { result?; }
+        result = ingest => { result?; }
         result = server::serve_live_catalog(pg_engine, cache, pg, security) => { result?; }
         result = IglooFlightServer::new(context).serve_with_listener(flight) => { result?; }
         result = mcp::serve_http(session, mcp, auth, false, vec![]) => {

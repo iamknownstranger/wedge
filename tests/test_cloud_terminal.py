@@ -7,7 +7,6 @@ from unittest.mock import MagicMock, patch
 
 from streamlit.testing.v1 import AppTest
 
-from cloud.desk import LiveDesk
 from cloud.streams import (
     DydxBooks,
     ExtendedBook,
@@ -18,83 +17,7 @@ from cloud.streams import (
 )
 from cloud.terminal import streams
 from src.wedge.market_view import chart_segments, depth_rows, quote_price_rows
-from src.wedge.router import Order, Route
-
-SYMBOL = "BTC-USD"
-
-
-def book(revision=1, size=1, live=True, ask=100, bid=99, venue="hyperliquid"):
-    return {
-        "venue": venue,
-        "name": "Hyperliquid" if venue == "hyperliquid" else "dYdX",
-        "bid": bid,
-        "ask": ask,
-        "bids": [{"price": bid, "qty": size}],
-        "asks": [{"price": ask, "qty": size}],
-        "revision": revision,
-        "live": live,
-        "rtt_ms": 25 if venue == "hyperliquid" else 8,
-        "event_lag_ms": None,
-        "age_ms": 10,
-        "fee_bps": 4.5 if venue == "hyperliquid" else 5,
-        "updates_per_s": 10,
-        "spread_bps": 100,
-    }
-
-
-def order(order_id, quantity=1, limit=100, route=Route.COST, **kwargs):
-    return Order(
-        order_id,
-        kwargs.get("book", "macro"),
-        SYMBOL,
-        kwargs.get("side", 1),
-        Decimal(quantity),
-        Decimal(limit),
-        route,
-        tif=kwargs.get("tif", "IOC"),
-    )
-
-
-class LiveDeskTests(unittest.TestCase):
-    def test_partial_gtc_replenishes_only_incremental_depth_and_cancels(self):
-        desk = LiveDesk()
-        desk.synchronize({SYMBOL: [book()]})
-        working = desk.submit(order("gtc", 3, tif="GTC"))
-        self.assertEqual(working.filled, 1)
-        desk.synchronize({SYMBOL: [book(2)]})
-        self.assertEqual(desk.router.orders["gtc"].filled, 1)
-        desk.synchronize({SYMBOL: [book(3, 2)]})
-        self.assertEqual(desk.router.orders["gtc"].filled, 2)
-        desk.cancel("gtc")
-        desk.synchronize({SYMBOL: [book(4, 3)]})
-        self.assertEqual(desk.router.orders["gtc"].filled, 2)
-        self.assertEqual(desk.router.orders["gtc"].status, "4")
-
-    def test_fee_and_latency_routing_and_offsetting_books(self):
-        desk = LiveDesk()
-        desk.synchronize({SYMBOL: [book(ask=100), book(venue="dydx", ask=101)]})
-        self.assertLess(desk.preview(order("cost"))["Hyperliquid"][1], Decimal("101"))
-        desk.submit(order("low_latency", limit=101, route=Route.LATENCY))
-        self.assertEqual(desk.reports[-1].quote.venue, "dydx")
-        desk.submit(order("hedge", side=-1, limit=99, book="hedge"))
-        positions, books = desk.risk()
-        self.assertEqual(len(positions), 2)
-        self.assertEqual(sum(row["net"] for row in books), 0)
-        self.assertGreater(sum(row["gross"] for row in books), 0)
-        desk.synchronize({})
-        self.assertTrue(
-            all(row["mark_status"] == "Last available" for row in desk.risk()[0])
-        )
-        with self.assertRaisesRegex(ValueError, "no eligible live depth"):
-            desk.submit(order("stale"))
-
-    def test_gtc_amend_crosses_while_using_original_order_id(self):
-        desk = LiveDesk()
-        desk.synchronize({SYMBOL: [book()]})
-        self.assertEqual(desk.submit(order("working", limit=98, tif="GTC")).leaves, 1)
-        desk.amend("working", Decimal(1), Decimal(100))
-        self.assertEqual(desk.router.orders["working"].status, "2")
-        self.assertEqual([report.exec_type for report in desk.reports], ["0", "5", "F"])
+from tests.test_cloud_execution import SYMBOL, Clock, book, make_desk
 
 
 class StreamTests(unittest.TestCase):
@@ -287,7 +210,18 @@ class TerminalTests(unittest.TestCase):
 
     def test_live_trade_default_then_replay(self):
         streams.clear()
-        with patch("cloud.terminal.VenueStreams") as fake:
+        clock = Clock()
+        with (
+            patch("cloud.terminal.VenueStreams") as fake,
+            patch(
+                "cloud.terminal.LiveDesk",
+                side_effect=lambda **options: make_desk(clock, **options),
+            ),
+            patch.dict(
+                "os.environ",
+                {"WEDGE_PAPER_EXECUTION_PUMP": "off", "WEDGE_BOT_FLOOR": "off"},
+            ),
+        ):
             fake.return_value.snapshot.return_value = (
                 {SYMBOL: [book()]},
                 {"hyperliquid": 12},
@@ -313,7 +247,11 @@ class TerminalTests(unittest.TestCase):
             self.assertFalse(app.exception)
             self.assertTrue(app.success)
             desk = app.session_state["cloud_desk"]
-            (filled,) = desk.router.orders.values()
+            (working,) = desk.orders.values()
+            self.assertEqual(working.status, "0")
+            clock.step(0.05)
+            app.run()
+            (filled,) = desk.orders.values()
             self.assertEqual(filled.status, "2")
             self.assertEqual(filled.limit, Decimal(105))
             self.assertEqual(filled.filled, Decimal("0.0055"))
@@ -322,13 +260,34 @@ class TerminalTests(unittest.TestCase):
                 button for button in app.button if button.label == "Review route"
             ).click().run()
             self.assertFalse(app.exception)
-            self.assertEqual(len(desk.router.orders), 1)
+            self.assertEqual(len(desk.orders), 1)
             self.assertEqual(app.session_state["live_review"][1].limit, Decimal(98))
             next(
                 button for button in app.button if button.label == "Use best ask"
             ).click().run()
             self.assertFalse(app.exception)
             self.assertEqual(app.number_input[1].value, 105.0)
+            app.get("button_group")[0].set_value("Orders").run()
+            self.assertFalse(app.exception)
+            self.assertTrue(
+                any(entry.label == "Trading mode" for entry in app.selectbox)
+            )
+            self.assertEqual(len(app.dataframe), 4)
+            persona = next(
+                entry for entry in app.selectbox if entry.label == "Desk persona"
+            )
+            persona.set_value("CRO / Risk Manager").run()
+            self.assertFalse(app.exception)
+            self.assertTrue(
+                any(
+                    panel.label == "Pre-trade risk and kill switches"
+                    and panel.proto.expanded
+                    for panel in app.expander
+                )
+            )
+            next(
+                entry for entry in app.selectbox if entry.label == "Desk persona"
+            ).set_value("Execution Trader / PM").run()
             app.get("button_group")[0].set_value("Portfolio").run()
             self.assertFalse(app.exception)
             self.assertTrue(

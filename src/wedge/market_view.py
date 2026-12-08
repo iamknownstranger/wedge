@@ -452,3 +452,12 @@ def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
         .properties(height=210)
     )
     st.altair_chart(chart_theme(chart), width="stretch")
+
+
+def persona_label(persona):
+    return {
+        "Execution Trader / PM": "Trader / PM",
+        "Quant / Strategy": "Quant / Strategy",
+        "CRO / Risk Manager": "Risk Manager",
+        "Desk Ops / SRE": "Desk Ops / SRE",
+    }[persona]

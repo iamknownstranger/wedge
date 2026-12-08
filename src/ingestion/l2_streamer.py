@@ -124,7 +124,7 @@ async def publish_tick(publisher, tick, topic=TOPIC, timestamp=None):
     )
 
 
-async def stream(publisher, symbols, capture=None, *, metrics=False):
+async def stream(publisher, symbols, capture=None, *, metrics=False, trades=None):
     delay = 1
     while True:
         try:
@@ -149,6 +149,19 @@ async def stream(publisher, symbols, capture=None, *, metrics=False):
                         }
                     )
                 )
+                if trades is not None:
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "method": "subscribe",
+                                "params": {
+                                    "channel": "trade",
+                                    "symbol": symbols,
+                                    "snapshot": False,
+                                },
+                            }
+                        )
+                    )
                 async for raw in ws:
                     received_ns = time.time_ns()
                     publisher.poll()
@@ -160,6 +173,10 @@ async def stream(publisher, symbols, capture=None, *, metrics=False):
                         raise ValueError(
                             f"subscription rejected: {message.get('error')}"
                         )
+                    if trades is not None and message.get("channel") == "trade":
+                        for row in message["data"]:
+                            trades(row, received_ns // 1000)
+                        continue
                     if not book_frame(message):
                         continue
                     sequence += 1

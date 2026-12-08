@@ -41,6 +41,7 @@ class Order:
     status: str = "0"
     cl_ord_id: str = ""
     tif: str = "GTC"
+    venue: str | None = None
 
     @property
     def leaves(self) -> Decimal:
@@ -56,6 +57,9 @@ class Report:
     quote: Quote | None = None
     last_qty: Decimal = Decimal(0)
     orig_cl_ord_id: str = ""
+    child_id: str = ""
+    liquidity: str = ""
+    reason: str = ""
 
     @property
     def fee(self) -> Decimal:

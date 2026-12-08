@@ -36,7 +36,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: uv venv --python ${{ matrix.python }}
       - run: uv pip install -r cloud/requirements.txt
-      - run: .venv/bin/python -m unittest tests.test_replay tests.test_cloud_live tests.test_cloud_terminal -v
+      - run: .venv/bin/python -m unittest tests.test_replay tests.test_cloud_live tests.test_cloud_terminal tests.test_cloud_execution tests.test_desk_personas -v
 
   rust:
     runs-on: ubuntu-latest

@@ -179,6 +179,12 @@ def execute(args, feed: Feed) -> dict:
     marks, fills, latencies = {}, [], []
     window = SignalWindow()
     signal_rows = 0
+    publication = os.getenv("WEDGE_PUBLISH_MODE", "durable")
+    metric = (
+        "visible_mark_to_pg_ms"
+        if publication == "optimistic"
+        else "checkpointed_mark_to_pg_ms"
+    )
     end_ts = 0
     counts = {
         "ticks": 0,
@@ -272,7 +278,7 @@ def execute(args, feed: Feed) -> dict:
             for row in report_rows:
                 audit.write(json.dumps(row, default=str) + "\n")
             # The timed path starts immediately before the mark is serialized to Kafka.
-            # Timings include durable checkpoint + fresh SQL on a reused PG connection.
+            # Time until the current mark becomes visible on a reused PG connection.
             probe = perf_counter()
             if args.conflate_marks:
                 feed.arrow("l1_tape", tick_batch)
@@ -306,7 +312,7 @@ def execute(args, feed: Feed) -> dict:
                 {
                     "counts": counts,
                     "venue_fill_counts": by_venue,
-                    "checkpointed_mark_to_pg_ms": percentile(latencies),
+                    metric: percentile(latencies),
                     "tick_rows_per_second": round(
                         counts["ticks"] / (perf_counter() - started), 1
                     ),
@@ -383,10 +389,11 @@ def execute(args, feed: Feed) -> dict:
         "counts": counts,
         "venue_fill_counts": by_venue,
         "conflate_marks": args.conflate_marks,
+        "publication_mode": publication,
         "position_rows": len(actual),
         "rollup_rows": len(rollups),
         "market_signal_rows": signal_rows,
-        "checkpointed_mark_to_pg_ms": percentile(latencies),
+        metric: percentile(latencies),
         "latency_samples": len(latencies),
         "warm_pg_risk_select_ms": percentile(pg_select_ms),
         "warm_flight_risk_select_ms": percentile(flight_select_ms),

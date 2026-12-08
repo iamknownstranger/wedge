@@ -13,6 +13,13 @@ BOOKS = (
 )
 
 
+BOT_REFERENCES = (
+    ("stat_arb", "pm-stone", "Cross-venue spread", "digital"),
+    ("mm_passive", "pm-stone", "Passive market making", "digital"),
+    ("exec_rebal", "pm-park", "Scheduled rebalancing", "digital"),
+)
+
+
 def depth(mark: Decimal, tick: Decimal) -> list[Quote]:
     venues = (
         ("Aurora", 8, 180, 1, 2),

@@ -1,10 +1,14 @@
 import time
+from datetime import UTC, datetime
 from decimal import Decimal
 from unittest import IsolatedAsyncioTestCase
 
 from aiohttp.test_utils import TestClient, TestServer
 
 from src.wedge.live import Desk, Market, make_app
+from src.wedge.native_paper import NativePaper
+from src.wedge.sdk import WedgeClient
+from tests.test_cloud_execution import Clock
 
 
 class OrderApiTests(IsolatedAsyncioTestCase):
@@ -78,6 +82,18 @@ class OrderApiTests(IsolatedAsyncioTestCase):
         await client.start_server()
         self.addAsyncCleanup(client.close)
         self.assertEqual((await client.get("/market-snapshot")).status, 401)
+        now = datetime.now(UTC)
+        self.desk.market.record_kraken_trade(
+            {
+                "symbol": "BTC/USD",
+                "trade_id": 77,
+                "timestamp": now.isoformat(),
+                "side": "sell",
+                "price": Decimal(100),
+                "qty": Decimal("0.005"),
+            },
+            round(now.timestamp() * 1_000_000),
+        )
         response = await client.get(
             "/market-snapshot", headers={"Authorization": f"Bearer {token}"}
         )
@@ -90,3 +106,74 @@ class OrderApiTests(IsolatedAsyncioTestCase):
         self.assertGreater(row["revision"], 0)
         self.assertEqual(set(body["received_by_venue"]), {"kraken"})
         self.assertEqual(row["name"], "Kraken")
+        self.assertTrue(row["trade_feed"])
+        self.assertEqual(row["trades"][0][2:], [-1, 100.0, 0.005])
+
+    async def test_native_sdk_rbac_fix_and_transactional_parent_reports(self):
+        self.desk.paper = NativePaper(self.desk.gateway, bots=False)
+        clock = Clock()
+        self.desk.paper.state.clock = clock
+        token, cro = "pm-test-token".ljust(32, "x"), "cro-test-token".ljust(32, "x")
+        server = TestServer(
+            make_app(
+                self.desk,
+                access={
+                    token: {"role": "pm", "name": "pm-stone"},
+                    cro: {"role": "cro"},
+                },
+            )
+        )
+        client = TestClient(server)
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        response = await client.get("/activity")
+        self.assertEqual(response.status, 401)
+        headers = {"Authorization": f"Bearer {token}"}
+        response = await client.post(
+            "/orders", headers=headers, json=self.order | {"book": "relative"}
+        )
+        self.assertEqual(response.status, 403)
+        response = await client.post(
+            "/risk/mode", headers=headers, json={"scope": "global", "mode": "HALTED"}
+        )
+        self.assertEqual(response.status, 403)
+        async with WedgeClient(
+            "macro", url=str(client.make_url("/")).rstrip("/"), token=token
+        ) as sdk:
+            receipt = await sdk.submit("BTC-USD", "buy", "1", "101", key="pm-order")
+            self.assertEqual(receipt["status"], "0")
+            clock.step(0.05)
+            self.desk.paper.snapshot(self.desk.market)
+            await self.desk.publish_parents()
+            async with sdk.stream() as stream:
+                packet = await stream.receive_json()
+                fills = [r for r in packet["reports"] if r["150"] == "F"]
+                self.assertEqual(len(fills), 1)
+                self.assertEqual(fills[0]["1"], "macro")
+                self.assertTrue(fills[0]["child_id"])
+            self.assertEqual(
+                await sdk.submit("BTC-USD", "buy", "1", "101", key="pm-order"), receipt
+            )
+        fix = {
+            "35": "D",
+            "11": "fix-order",
+            "1": "macro",
+            "55": "BTC-USD",
+            "54": "1",
+            "38": "1",
+            "44": "101",
+        }
+        response = await client.post("/fix", json=fix, headers=headers)
+        self.assertEqual(response.status, 200)
+        response = await client.post(
+            "/risk/mode",
+            json={"scope": "pm-stone", "mode": "HALTED"},
+            headers={"Authorization": f"Bearer {cro}"},
+        )
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["canceled"], 1)
+        restored = NativePaper(self.desk.gateway, bots=False)
+        for row in self.journal:
+            restored.restore(row)
+        self.assertEqual(restored.state.positions["macro", "BTC-USD"][0], Decimal(1))
+        self.assertFalse(any(order.leaves for order in restored.state.orders.values()))

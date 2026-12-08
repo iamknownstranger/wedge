@@ -5,7 +5,8 @@ import json
 import logging
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from itertools import cycle
 
@@ -15,6 +16,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
 from src.ingestion.tls import tls_context
+from src.wedge.trade_tape import TradeTape
 
 LOG = logging.getLogger(__name__)
 SYMBOLS = ("BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "DOGE-USD", "LINK-USD")
@@ -37,6 +39,7 @@ LIGHTER_MARKETS = dict(
         strict=True,
     )
 )
+TRADE_VENUES = frozenset({"hyperliquid", "dydx"})
 HTTP_VENUES = frozenset({"aevo", "paradex"})
 DEPTH = 10
 MAX_BOOK_LEVELS = 20_000
@@ -237,6 +240,43 @@ def hyperliquid_book(message):
     )
 
 
+def trade_ticks(venue, message):
+    if venue == "hyperliquid" and message.get("channel") == "trades":
+        for row in message["data"]:
+            symbol = row["coin"] + "-USD"
+            if symbol in SYMBOLS:
+                stamp = int(row["time"]) * 1000
+                price, qty = level(row["px"], row["sz"])
+                yield (
+                    symbol,
+                    (stamp, row["tid"]),
+                    stamp,
+                    {"B": 1, "A": -1}[row["side"]],
+                    price,
+                    qty,
+                )
+    elif (
+        venue == "dydx"
+        and message.get("channel") == "v4_trades"
+        and message.get("type") == "channel_data"
+    ):
+        symbol = message["id"]
+        if symbol in SYMBOLS:
+            for row in message["contents"]["trades"]:
+                stamp = round(
+                    datetime.fromisoformat(row["createdAt"]).timestamp() * 1_000_000
+                )
+                price, qty = level(row["price"], row["size"])
+                yield (
+                    symbol,
+                    row["id"],
+                    stamp,
+                    {"BUY": 1, "SELL": -1}[row["side"]],
+                    price,
+                    qty,
+                )
+
+
 class VenueStreams:
     def __init__(self, venues=tuple(FEEDS)):
         self.venues = tuple(venues)
@@ -253,6 +293,21 @@ class VenueStreams:
         self.connected = set()
         self.connected_pairs = set()
         self.revision = 0
+        self.connection = {}
+        self.sequence_gaps = Counter()
+        self.tapes = {}
+
+    def record_trades(self, venue, ticks):
+        ticks = list(ticks)
+        if not ticks:
+            return
+        now = time.time_ns() // 1000
+        with self.lock:
+            for symbol, *trade in ticks:
+                key = symbol, venue
+                if key not in self.tapes:
+                    self.tapes[key] = TradeTape()
+                self.tapes[key].record(*trade, now)
 
     def record(self, venue, parsed, latency):
         symbol, (bids, asks), event_ms = parsed
@@ -275,7 +330,7 @@ class VenueStreams:
                 time.time() * 1000 - event_ms if event_ms is not None else None,
             )
 
-    def snapshot(self):
+    def snapshot(self, *, symbols=None):
         with self.lock:
             now = time.monotonic()
             self.last_read = now
@@ -284,12 +339,8 @@ class VenueStreams:
                     target=self.run, name="wedge-market-streams", daemon=True
                 )
                 self.worker.start()
-            rates = {
-                key: sum(count for sec, count in window if sec > now - 60) / 60
-                for key, window in self.windows.items()
-            }
             markets = {}
-            for symbol in SYMBOLS:
+            for symbol in SYMBOLS if symbols is None else symbols:
                 rows = []
                 for venue in self.venues:
                     name, _, fee = FEEDS[venue]
@@ -334,7 +385,19 @@ class VenueStreams:
                             fee_bps=fee,
                             age_ms=age,
                             event_lag_ms=delay,
-                            updates_per_s=rates[symbol, venue],
+                            updates_per_s=sum(
+                                count
+                                for sec, count in self.windows[symbol, venue]
+                                if sec > now - 60
+                            )
+                            / 60,
+                            connection=self.connection.get((symbol, venue)),
+                            sequence_gaps=self.sequence_gaps[venue],
+                            **(
+                                self.tapes[symbol, venue].snapshot()
+                                if (symbol, venue) in self.tapes
+                                else {"trade_feed": venue in TRADE_VENUES}
+                            ),
                         )
                     )
                 markets[symbol] = rows
@@ -346,14 +409,16 @@ class VenueStreams:
             return hyperliquid_book, [
                 {
                     "method": "subscribe",
-                    "subscription": {"type": "l2Book", "coin": item.split("-")[0]},
+                    "subscription": {"type": channel, "coin": item.split("-")[0]},
                 }
                 for item in SYMBOLS
+                for channel in ("l2Book", "trades")
             ]
         if venue == "dydx":
             return DydxBooks().apply, [
-                {"type": "subscribe", "channel": "v4_orderbook", "id": item}
+                {"type": "subscribe", "channel": channel, "id": item}
                 for item in SYMBOLS
+                for channel in ("v4_orderbook", "v4_trades")
             ]
         if venue == "lighter":
             return LighterBooks().apply, [
@@ -390,17 +455,25 @@ class VenueStreams:
                     with self.lock:
                         for item in (symbol,) if symbol else SYMBOLS:
                             self.books.pop((item, venue), None)
+                            self.connection[item, venue] = (
+                                self.connection.get((item, venue), 0) + 1
+                            )
                         connected.add(key)
                     while self.active():
                         message = json.loads(await asyncio.wait_for(ws.recv(), 20))
                         if venue == "lighter" and message.get("type") == "ping":
                             await ws.send('{"type":"pong"}')
                             continue
+                        if venue in TRADE_VENUES:
+                            self.record_trades(venue, trade_ticks(venue, message))
                         parsed = decode(message)
                         if parsed is not None:
                             self.record(venue, parsed, ws.latency * 1000 or None)
                             backoff = 1
             except FEED_ERRORS as exc:
+                if " gap" in str(exc).lower():
+                    with self.lock:
+                        self.sequence_gaps[venue] += 1
                 LOG.warning(
                     "%s %s market stream reconnecting: %s", venue, symbol or "", exc
                 )

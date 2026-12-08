@@ -3,6 +3,7 @@
 import json
 import math
 import time
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
 import requests
@@ -21,6 +22,45 @@ def _read_json(response):
         if len(data) > MAX_JSON:
             raise ValueError("Market data response exceeds size limit")
     return json.loads(data)
+
+
+def trade_snapshot(row):
+    if row.get("trade_feed") is not True:
+        return {}
+    trades = []
+    for seq, stamp, side, price, qty in row["trades"][-256:]:
+        px, size = Decimal(str(price)), Decimal(str(qty))
+        if (
+            type(seq) is int
+            and seq > 0
+            and type(stamp) is int
+            and type(side) is int
+            and side in {-1, 1}
+            and px.is_finite()
+            and size.is_finite()
+            and 0 < px < 1e7
+            and 0 < size < 1e18
+        ):
+            trades.append((seq, stamp, side, px, size))
+    total = Decimal(str(row["trade_volume"]))
+    profile = {
+        int(second): Decimal(str(size))
+        for second, size in row["volume_profile"].items()
+    }
+    if (
+        not total.is_finite()
+        or total < 0
+        or len(profile) > 62
+        or any(not size.is_finite() or size < 0 for size in profile.values())
+    ):
+        raise ValueError("Invalid exported volume profile")
+    return dict(
+        trade_feed=True,
+        trade_generation=str(row["trade_generation"]),
+        trades=trades,
+        trade_volume=total,
+        volume_profile=profile,
+    )
 
 
 def read_authorized_depth(url, token):
@@ -103,6 +143,8 @@ def read_authorized_depth(url, token):
                         else None,
                         spread_bps=(ask - bid) * 20000 / (ask + bid),
                         updates_per_s=max(0, float(row["updates_per_s"])),
+                        connection=row.get("connection"),
+                        **trade_snapshot(row),
                         **book,
                     )
                 )
@@ -119,5 +161,6 @@ def read_authorized_depth(url, token):
         KeyError,
         OverflowError,
         AttributeError,
+        InvalidOperation,
     ):
         return {}, {}

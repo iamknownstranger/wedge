@@ -1,6 +1,7 @@
 import json
 import time
 import unittest
+from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
 from cloud.live_prices import read_authorized_depth
@@ -52,6 +53,27 @@ class AuthorizedSpotTests(unittest.TestCase):
         self.assertEqual((row["bid"], row["ask"]), (102, 103))
         self.assertEqual(row["name"], "Kraken")
         self.assertGreaterEqual(row["age_ms"], 100)
+
+    def test_authenticated_spot_prints_preserve_exact_values(self):
+        payload = snapshot()
+        stamp = int(payload["as_of_unix"] * 1_000_000)
+        payload["markets"]["BTC-USD"][0].update(
+            connection="market-socket",
+            trade_feed=True,
+            trade_generation="worker-generation",
+            trade_volume="12.00000001",
+            trades=[[1, stamp, -1, "102.00000001", "0.00000001"]],
+            volume_profile={stamp // 1_000_000: "12.00000001"},
+        )
+        (row,) = self.read(payload)[0]["BTC-USD"]
+        self.assertEqual(row["trade_volume"], Decimal("12.00000001"))
+        self.assertEqual(
+            row["trades"],
+            [(1, stamp, -1, Decimal("102.00000001"), Decimal("0.00000001"))],
+        )
+        self.assertEqual(
+            row["volume_profile"][stamp // 1_000_000], Decimal("12.00000001")
+        )
 
     def test_stale_or_crossed_depth_cannot_route(self):
         self.assertEqual(self.read(snapshot(time.time() - 10)), ({}, {}))

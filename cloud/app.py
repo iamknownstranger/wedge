@@ -16,6 +16,7 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from cloud.sandbox import sandbox  # noqa: E402
 from cloud.terminal import instrument_price, live_terminal  # noqa: E402
 from src.wedge import market_view  # noqa: E402
 from src.wedge.instruments import LIVE_INSTRUMENTS  # noqa: E402
@@ -240,7 +241,7 @@ def show_data(tape, path):
     )
 
 
-def paper_replay():
+def paper_replay(*, strategy=False):
     path = (
         Path(os.environ["WEDGE_REPLAY_PATH"]).expanduser().resolve()
         if "WEDGE_REPLAY_PATH" in os.environ
@@ -250,6 +251,9 @@ def paper_replay():
         tape = read_tape(path, path.stat().st_mtime_ns)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         st.error(f"Replay unavailable. {exc}")
+        return
+    if strategy:
+        sandbox(tape)
         return
     frames, interval = tape["frames"], tape["interval_ms"]
     source = (
@@ -359,24 +363,48 @@ def main():
         """
         <header class="w-brand">
           <div class="w-wordmark"><i class="w-logo" aria-hidden="true"></i>
-            <div><h1>Wedge</h1><small>Multi-venue execution and portfolio risk</small></div>
+            <div><h1>Wedge</h1><small>Multi-venue trading · Intraday P&L and risk</small></div>
           </div>
           <div class="w-chip"><i class="w-dot"></i>PAPER TRADING</div>
         </header>
         """
     )
+    workspaces = {
+        "Execution Trader / PM": [
+            "Trade",
+            "Venues",
+            "Orders",
+            "Portfolio",
+            "Pipeline",
+            "Replay",
+        ],
+        "Quant / Strategy": ["Strategies", "Replay sandbox", "Orders", "Portfolio"],
+        "CRO / Risk Manager": ["Risk", "Portfolio", "Copilot"],
+        "Desk Ops / SRE": ["Operations", "Venues", "Pipeline"],
+    }
     with st.container(key="desk_nav"):
+        navigation, role = st.columns([4, 1], gap="small", vertical_alignment="center")
+        with role, st.container(horizontal=True, horizontal_alignment="right"):
+            persona = st.selectbox(
+                "Desk persona",
+                tuple(workspaces),
+                label_visibility="collapsed",
+                width=158,
+                format_func=market_view.persona_label,
+                key="desk_persona",
+            )
+        choices = workspaces[persona]
         workspace = (
-            st.segmented_control(
+            navigation.segmented_control(
                 "Workspace",
-                ["Trade", "Venues", "Orders", "Portfolio", "Pipeline", "Replay"],
-                default="Trade",
+                choices,
+                default=choices[0],
                 label_visibility="collapsed",
             )
-            or "Trade"
+            or choices[0]
         )
-    if workspace == "Replay":
-        paper_replay()
+    if workspace in {"Replay", "Replay sandbox"}:
+        paper_replay(strategy=workspace == "Replay sandbox")
     else:
         live_terminal(workspace)
 

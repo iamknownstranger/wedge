@@ -3,6 +3,7 @@
 import json
 import os
 from collections import deque
+from decimal import Decimal
 from pathlib import Path
 
 import polars as pl
@@ -11,6 +12,7 @@ from adbc_driver_flightsql import dbapi
 from adbc_driver_manager import Error
 
 from src.wedge import live_view, market_view
+from src.wedge.copilot import exact_stress
 from src.wedge.instruments import LIVE_INSTRUMENTS
 
 st.set_page_config(page_title="Wedge · Trading desk", layout="wide")
@@ -149,7 +151,9 @@ def terminal() -> None:
     result = read_json(root / "benchmark.json", {})
     progress = result or read_json(root / "progress.json", {})
     counts = progress.get("counts", {})
-    timing = progress.get("checkpointed_mark_to_pg_ms", {})
+    timing = progress.get(
+        "visible_mark_to_pg_ms", progress.get("checkpointed_mark_to_pg_ms", {})
+    )
     volume, fills, throughput, latency = st.columns(4)
     volume.metric("Market ticks", f"{counts.get('ticks', 0):,}")
     fills.metric("Venue fills", f"{counts.get('fills', 0):,}")
@@ -238,20 +242,53 @@ def terminal() -> None:
 st.html("""
 <header class="w-brand">
   <div class="w-wordmark"><i class="w-logo" aria-hidden="true"></i>
-    <div><h1>Wedge</h1><small>Execution terminal</small></div>
+    <div><h1>Wedge</h1><small>Multi-venue trading · Intraday P&L and risk</small></div>
   </div>
   <div class="w-chip"><i class="w-dot"></i>PAPER TRADING</div>
 </header>
 """)
+
+
+@st.cache_data(ttl=5, show_spinner=False)
+def current_identity():
+    try:
+        return live_view.get(LIVE_HTTP, "/identity")
+    except ValueError:
+        return {"role": "local"}
+
+
+role = current_identity()["role"]
+DESKS = {
+    "Execution Trader / PM": ["Trade", "Venues", "Orders", "Portfolio", "Benchmark"],
+    "Quant / Strategy": ["Strategy SDK", "Orders", "Portfolio", "Benchmark"],
+    "CRO / Risk Manager": ["Risk", "Copilot"],
+    "Desk Ops / SRE": ["Operations", "Venues", "Pipeline"],
+}
+available = {
+    "pm": ("Execution Trader / PM", "Quant / Strategy"),
+    "cro": ("CRO / Risk Manager",),
+    "ops": ("Desk Ops / SRE",),
+}.get(role, tuple(DESKS))
 with st.container(key="desk_nav"):
+    navigation, picker = st.columns([4, 1], gap="small", vertical_alignment="center")
+    with picker, st.container(horizontal=True, horizontal_alignment="right"):
+        persona = st.selectbox(
+            "Desk persona",
+            available,
+            label_visibility="collapsed",
+            width=158,
+            format_func=market_view.persona_label,
+            key="desk_persona",
+        )
+    screens = [name for name in DESKS[persona] if role != "pm" or name != "Benchmark"]
     workspace = (
-        st.segmented_control(
+        navigation.segmented_control(
             "Workspace",
-            ["Trade", "Venues", "Orders", "Portfolio", "Pipeline", "Benchmark"],
-            default="Trade",
+            screens,
+            default=screens[0],
             label_visibility="collapsed",
         )
-        or "Trade"
+        or screens[0]
     )
 
 
@@ -285,6 +322,20 @@ def live_market(symbol, view):
 def live_pipeline():
     market_view.heading("Live pipeline", "Kafka · Tundra · IglooDB")
     live_view.pipeline(LIVE_HTTP)
+    try:
+        status = query("SELECT * FROM wedge_publication", LIVE_FLIGHT).row(
+            0, named=True
+        )
+    except (Error, IndexError):
+        st.caption("Publication epoch metrics are available in optimistic mode.")
+    else:
+        visible, durable, lag = st.columns(3)
+        visible.metric("Visible epoch", str(status["visible_epoch"]))
+        durable.metric("Durable epoch", str(status["durable_epoch"]))
+        lag.metric(
+            "Checkpoint lag · events",
+            str(status["visible_epoch"] - status["durable_epoch"]),
+        )
 
 
 def select_instrument(container, key):
@@ -321,7 +372,14 @@ if workspace == "Trade":
     with order.container(key="panel_ticket"):
         market_view.heading("Order ticket", symbol.replace("-", "/"))
         try:
-            live_view.ticket(LIVE_HTTP, snapshot()[symbol], symbol)
+            identity = current_identity()
+            live_view.ticket(
+                LIVE_HTTP,
+                snapshot()[symbol],
+                symbol,
+                books=identity.get("books", ("macro", "hedge", "relative")),
+                parents=identity.get("parent_execution", False),
+            )
         except ValueError as exc:
             st.warning(str(exc))
 elif workspace == "Venues":
@@ -344,8 +402,132 @@ elif workspace == "Orders":
         live_view.orders(LIVE_HTTP)
         st.button("Refresh orders")
 elif workspace == "Portfolio":
-    show_risk(LIVE_FLIGHT)
+    if role == "pm":
+        try:
+            st.dataframe(
+                live_view.get(LIVE_HTTP, "/risk/read/positions"), hide_index=True
+            )
+        except ValueError as exc:
+            st.warning(str(exc))
+    else:
+        show_risk(LIVE_FLIGHT)
     st.button("Refresh portfolio")
+elif workspace in {"Risk", "Copilot"}:
+    view = "rollups" if workspace == "Risk" else "positions"
+    try:
+        rows = live_view.get(LIVE_HTTP, f"/risk/read/{view}")
+    except ValueError as exc:
+        st.warning(str(exc))
+    else:
+        st.dataframe(rows, hide_index=True, width="stretch")
+        if workspace == "Copilot":
+            symbol = st.selectbox(
+                "Instrument", ["All", *sorted({row["symbol"] for row in rows})]
+            )
+            shock = st.number_input("Price shock · %", -100, 100, -12)
+            pnl, gross, incomplete = exact_stress(rows, symbol, Decimal(shock) / 100)
+            st.write(
+                f"Marked P&L change {pnl:,.2f} USD · stressed firm gross {gross:,.2f} USD"
+            )
+            if incomplete:
+                st.caption(f"{incomplete} positions are missing a valid mark.")
+        else:
+            st.subheader("Risk breaches")
+            try:
+                st.dataframe(
+                    live_view.get(LIVE_HTTP, "/risk/read/breaches"), hide_index=True
+                )
+            except ValueError as exc:
+                st.warning(str(exc))
+            try:
+                markets = snapshot()
+                venues = sorted(
+                    {row["venue"] for rows in markets.values() for row in rows}
+                )
+                scope = st.selectbox(
+                    "Kill switch scope",
+                    (
+                        "global",
+                        "pm-stone",
+                        "pm-park",
+                        "macro",
+                        "hedge",
+                        "relative",
+                        *(f"symbol:{s}" for s in markets),
+                        *(f"venue:{v}" for v in venues),
+                    ),
+                )
+                a, b, c = st.columns(3)
+                for column, label, mode in zip(
+                    (a, b, c),
+                    ("Reduce only", "Halt and cancel", "Resume"),
+                    ("REDUCE_ONLY", "HALTED", "NORMAL"),
+                    strict=True,
+                ):
+                    if column.button(label):
+                        result = live_view.get(
+                            LIVE_HTTP, "/risk/mode", {"scope": scope, "mode": mode}
+                        )
+                        st.success(f"{scope} · {mode} · {result['canceled']} canceled")
+            except ValueError as exc:
+                st.warning(str(exc))
+elif workspace == "Operations":
+    live_pipeline()
+    try:
+        markets = snapshot()
+        rows = [
+            dict(
+                instrument=s,
+                venue=r["name"],
+                live=r["live"],
+                rtt_ms=r["rtt_ms"],
+                age_ms=r["age_ms"],
+            )
+            for s, entries in markets.items()
+            for r in entries
+        ]
+        st.dataframe(rows, hide_index=True)
+        venues = sorted(
+            {row["venue"] for entries in markets.values() for row in entries}
+        )
+        if venues:
+            venue = st.selectbox("Chaos target", venues)
+            a, b = st.columns(2)
+            inject, restore = (
+                a.button("Simulate 15-second outage"),
+                b.button("Restore venue"),
+            )
+            if inject or restore:
+                seconds = 0 if restore else 15
+                live_view.get(
+                    LIVE_HTTP, "/ops/chaos", {"venue": venue, "seconds": seconds}
+                )
+                st.success(f"{venue} · {'restored' if not seconds else 'isolated'}")
+    except ValueError as exc:
+        st.warning(str(exc))
+elif workspace == "Strategy SDK":
+    st.subheader("Headless strategy access")
+    st.write(
+        "Use the Python SDK to stream L2 books and committed execution reports, then submit or amend paper orders for an authorized book."
+    )
+    st.code("from src.wedge.sdk import WedgeClient", language="python")
+    try:
+        for strategy in live_view.get(LIVE_HTTP, "/strategies"):
+            book = strategy["book"]
+            action, status = st.columns([1, 3], vertical_alignment="center")
+            label = f"Pause {book}" if strategy["enabled"] else f"Start {book}"
+            if action.button(label):
+                live_view.get(
+                    LIVE_HTTP,
+                    "/strategies",
+                    {"book": book, "enabled": not strategy["enabled"]},
+                )
+                st.rerun()
+            status.caption(
+                f"{strategy['decisions']} decisions · {strategy['rejected']} rejected"
+            )
+    except ValueError as exc:
+        st.warning(str(exc))
 elif workspace == "Pipeline":
     with st.container(key="panel_pipeline"):
         live_pipeline()

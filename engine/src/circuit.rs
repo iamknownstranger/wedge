@@ -42,6 +42,18 @@ fn finance_err(err: FinanceError) -> PipelineError {
 const SCALE: i128 = 100_000_000;
 const MICROS_PER_DAY: i64 = 86_400 * 1_000_000;
 
+type TickKey = (i64, i64, u64);
+type TickIndex = BTreeMap<String, BTreeMap<TickKey, MarketTick>>;
+
+fn insert_tick(ticks: &mut TickIndex, row: MarketTick, sequence: u64) {
+    ticks
+        .entry(row.symbol.clone())
+        .or_default()
+        .insert((row.event_ts, row.ingest_ts, sequence), row);
+}
+
+pub const PORTABLE_SNAPSHOT: &str = "wedge-arrow-v1";
+
 const HYDRATION_MARKET_TICKS: &str = "market_ticks";
 const HYDRATION_PENDING_FILLS: &str = "pending_fills";
 const HYDRATION_REF_BOOKS: &str = "ref_books";
@@ -147,7 +159,7 @@ pub struct FinanceCircuit {
     active_groups: BTreeMap<PositionKey, TradeGroup>,
     pending_fills: Vec<FillEvent>,
     fill_ingest: BTreeMap<(PositionKey, Trade), Vec<i64>>,
-    ticks: Vec<Sequenced<MarketTick>>,
+    ticks: TickIndex,
     ref_books: Vec<Sequenced<RefHierarchy>>,
     ref_fx: Vec<Sequenced<RefFx>>,
     ref_limits: Vec<Sequenced<RefLimit>>,
@@ -401,9 +413,11 @@ impl FinanceCircuit {
                 "base currency must be nonempty".into(),
             ));
         }
-        let mut engine = Engine::open(storage_path, snapshot_id)?;
+        let portable = snapshot_id == Some(PORTABLE_SNAPSHOT);
+        let engine_snapshot = snapshot_id.filter(|id| *id != PORTABLE_SNAPSHOT);
+        let mut engine = Engine::open(storage_path, engine_snapshot)?;
         let mut active_groups = BTreeMap::new();
-        if snapshot_id.is_some() {
+        if engine_snapshot.is_some() {
             for (key, group, weight) in engine.snapshot_groups()? {
                 if weight > 0 {
                     active_groups.insert(key, group);
@@ -412,7 +426,7 @@ impl FinanceCircuit {
         }
 
         let mut next_seq: u64 = 0;
-        let mut ticks = Vec::new();
+        let mut ticks = TickIndex::new();
         let mut pending_fills = Vec::new();
         let mut ref_books = Vec::new();
         let mut ref_fx = Vec::new();
@@ -424,7 +438,7 @@ impl FinanceCircuit {
             if let Some(batches) = state.get(HYDRATION_MARKET_TICKS) {
                 for fact in decode_relation_batches(batches, Relation::MarketTicks)? {
                     if let FactBody::MarketTick(row) = fact.body {
-                        ticks.push(Sequenced { row, seq: next_seq });
+                        insert_tick(&mut ticks, row, next_seq);
                         next_seq = next_seq.saturating_add(1);
                     }
                 }
@@ -468,6 +482,22 @@ impl FinanceCircuit {
             }
         }
 
+        if portable {
+            let mut changes = Vec::with_capacity(fill_ingest.len());
+            for ((key, trade), timestamps) in &fill_ingest {
+                let weight = i64::try_from(timestamps.len())
+                    .map_err(|e| PipelineError::Invalid(e.to_string()))?;
+                changes.push(Tup2(key.clone(), Tup2(trade.clone(), weight)));
+            }
+            if !changes.is_empty() {
+                for (key, group, weight) in engine.step(&mut changes)? {
+                    if weight > 0 {
+                        active_groups.insert(key, group);
+                    }
+                }
+            }
+        }
+
         Ok(Self {
             base_ccy: base_ccy.to_owned(),
             input_schemas: input_schemas(),
@@ -503,8 +533,9 @@ impl FinanceCircuit {
             };
             if self
                 .ticks
-                .iter()
-                .any(|s| became_visible(s.row.event_ts, s.row.ingest_ts))
+                .values()
+                .flat_map(|ticks| ticks.values())
+                .any(|row| became_visible(row.event_ts, row.ingest_ts))
                 || self
                     .ref_books
                     .iter()
@@ -531,7 +562,7 @@ impl FinanceCircuit {
                         {
                             has_correction = true;
                         }
-                        self.ticks.push(Sequenced { row, seq });
+                        insert_tick(&mut self.ticks, row, seq);
                     }
                     FactBody::Fill(row) => {
                         self.pending_fills.push(row);
@@ -662,7 +693,10 @@ impl FinanceCircuit {
     pub(crate) fn export_hydration_state(
         &self,
     ) -> Result<BTreeMap<String, Vec<RecordBatch>>, PipelineError> {
-        let ticks: Vec<MarketTick> = self.ticks.iter().map(|s| s.row.clone()).collect();
+        let mut ticks: Vec<_> = self.ticks.values().flat_map(|ticks| ticks.iter()).collect();
+        // Preserve input order for exact tie-breaking when hydration assigns new sequences.
+        ticks.sort_unstable_by_key(|(key, _)| key.2);
+        let ticks: Vec<MarketTick> = ticks.into_iter().map(|(_, row)| row.clone()).collect();
         let books: Vec<RefHierarchy> = self.ref_books.iter().map(|s| s.row.clone()).collect();
         let fx: Vec<RefFx> = self.ref_fx.iter().map(|s| s.row.clone()).collect();
         let limits: Vec<RefLimit> = self.ref_limits.iter().map(|s| s.row.clone()).collect();
@@ -703,14 +737,11 @@ impl FinanceCircuit {
         ingest_cutoff: i64,
     ) -> Option<&MarketTick> {
         self.ticks
-            .iter()
-            .filter(|s| {
-                s.row.symbol == symbol
-                    && s.row.event_ts <= as_of_event
-                    && s.row.ingest_ts <= ingest_cutoff
-            })
-            .max_by_key(|s| (s.row.event_ts, s.row.ingest_ts, s.seq))
-            .map(|s| &s.row)
+            .get(symbol)?
+            .range(..=(as_of_event, i64::MAX, u64::MAX))
+            .rev()
+            .find(|((_, ingest, _), _)| *ingest <= ingest_cutoff)
+            .map(|(_, row)| row)
     }
 
     fn lookup_fx(
@@ -1048,9 +1079,13 @@ impl FinanceCircuit {
                 }
             }
         }
-        for s in &self.ticks {
-            if s.row.event_ts >= start_inclusive && s.row.event_ts <= end_inclusive {
-                ts.insert(s.row.event_ts);
+        if start_inclusive <= end_inclusive {
+            for ticks in self.ticks.values() {
+                ts.extend(
+                    ticks
+                        .range((start_inclusive, i64::MIN, 0)..=(end_inclusive, i64::MAX, u64::MAX))
+                        .map(|((event, _, _), _)| *event),
+                );
             }
         }
         for s in &self.ref_fx {
