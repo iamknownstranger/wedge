@@ -13,9 +13,10 @@ from .live_view import display
 from .presentation import bps_label, latency_label, rate_label, symbol_label, venue_name
 
 
-def heading(title, detail=""):
+def heading(title, detail="", *, anchor=None):
+    target = f' id="{escape(anchor)}" tabindex="-1"' if anchor else ""
     st.html(
-        f'<div class="w-title"><h2>{escape(title)}</h2><span>{escape(detail)}</span></div>'
+        f'<div class="w-title"><h2{target}>{escape(title)}</h2><span>{escape(detail)}</span></div>'
     )
 
 
@@ -451,7 +452,9 @@ def market_chart(
     colors = VENUE_COLORS | BEST_QUOTE_COLORS
     chart = (
         alt.Chart(alt.Data(values=rows))
-        .mark_line(strokeWidth=1.55, point=alt.OverlayMarkDef(size=7))
+        .mark_line(
+            aria=False, strokeWidth=1.55, point=alt.OverlayMarkDef(size=7, aria=False)
+        )
         .encode(
             x=alt.X(
                 "ts:T",
@@ -505,7 +508,10 @@ def market_chart(
                 alt.Tooltip("ask:Q", format=price_format, title="Ask"),
             ],
         )
-        .properties(height=height)
+        .properties(
+            height=height,
+            description=f"{symbol_label(symbol)} venue midpoints, best bid and best ask over the last five minutes. The quote summary and order book show current prices.",
+        )
     )
     st.altair_chart(chart_theme(chart), width="stretch")
 
@@ -542,7 +548,7 @@ def confirm_action(key, label, *, confirm_label=None, container=st, width="conte
     return False
 
 
-def workspace_selector(workspaces, *, brand_html=None):
+def workspace_selector(workspaces, *, brand_html=None, badge_html=None):
     params = st.query_params
     if "_desk_nav_start" not in st.session_state:
         requested_persona = params.get("persona")
@@ -555,12 +561,16 @@ def workspace_selector(workspaces, *, brand_html=None):
     with st.container(
         key="desk_nav",
         horizontal=True,
-        horizontal_alignment="distribute",
+        horizontal_alignment="left",
         vertical_alignment="center",
         gap="small",
     ):
         if brand_html:
-            st.html(brand_html)
+            with st.container(key="desk_brand", width="content"):
+                st.html(brand_html)
+        if badge_html:
+            with st.container(key="desk_badge", width="content"):
+                st.html(badge_html)
         tabs = st.container(key="desk_tabs", width="content")
         picker = st.container(key="desk_view_picker", width=158)
         persona = picker.selectbox(

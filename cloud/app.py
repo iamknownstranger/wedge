@@ -399,9 +399,9 @@ def main():
           <div class="w-wordmark"><i class="w-logo" aria-hidden="true"></i>
             <div><h1 translate="no">Wedge</h1><small>Multi-venue trading · Intraday P&L and risk</small></div>
           </div>
-          <div class="w-chip" translate="no"><i class="w-dot" aria-hidden="true"></i>PAPER TRADING</div>
         </header>
         """
+    badge_html = '<div class="w-chip" translate="no"><i class="w-dot" aria-hidden="true"></i>PAPER TRADING</div>'
     workspaces = {
         "Execution Trader / PM": [
             "Trade",
@@ -415,7 +415,9 @@ def main():
         "CRO / Risk Manager": ["Risk", "Portfolio", "Copilot"],
         "Desk Ops / SRE": ["Operations", "Venues", "Pipeline"],
     }
-    workspace = market_view.workspace_selector(workspaces, brand_html=brand_html)
+    workspace = market_view.workspace_selector(
+        workspaces, brand_html=brand_html, badge_html=badge_html
+    )
     if workspace in {"Replay", "Replay sandbox"}:
         paper_replay(strategy=workspace == "Replay sandbox")
     else:
