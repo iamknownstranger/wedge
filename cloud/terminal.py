@@ -185,7 +185,9 @@ def render_order_ticket(desk, markets, symbol, spot_settings):
     mode = desk.gateway.modes.get("global", Mode.NORMAL)
     if mode != Mode.NORMAL:
         st.warning(f"Desk risk mode · {mode.name.replace('_', ' ')}")
-    market_view.heading("Order ticket", symbol_label(symbol))
+    market_view.heading(
+        "Order ticket", symbol_label(symbol), anchor="wedge-order-ticket"
+    )
     settings = LIVE_INSTRUMENTS[symbol]
     unit = symbol.split("-")[0]
     with st.container(key="cloud_ticket_actions"):
@@ -379,10 +381,10 @@ def trade_feeds(symbol, spot_settings):
 
 def trade(symbol, spot_settings):
     with st.container(key="cloud_trade_layout"):
-        market, feeds, ticket = st.columns([1.34, 1.14, 1.04], gap="small")
+        market, feeds, ticket = st.columns([1.36, 1.14, 1.02], gap="small")
     with market.container(key="panel_market"):
         hdr_col, toggle_col = st.columns(
-            [1.85, 1], gap="small", vertical_alignment="center"
+            [1.65, 1], gap="small", vertical_alignment="center"
         )
         chart = (
             toggle_col.segmented_control(
@@ -901,6 +903,22 @@ def live_workspace(workspace, symbol, spot_settings):
         pipeline(desk, markets, counts)
 
 
+def select_market():
+    market = (
+        st.segmented_control(
+            "Market source",
+            ["Perpetual futures", "Spot"],
+            default=st.session_state.get("cloud_selected_market", "Perpetual futures"),
+            label_visibility="collapsed",
+            width="stretch",
+            key="cloud_market_control",
+        )
+        or "Perpetual futures"
+    )
+    st.session_state["cloud_selected_market"] = market
+    return market == "Spot"
+
+
 def live_terminal(workspace):
     url, token = setting("WEDGE_LIVE_BOOK_URL"), setting("WEDGE_LIVE_BOOK_TOKEN")
     if workspace == "Trade":
@@ -909,16 +927,7 @@ def live_terminal(workspace):
                 [1.1, 4.1], gap="small", vertical_alignment="center"
             )
             with left_ctrl:
-                spot = (
-                    st.segmented_control(
-                        "Market source",
-                        ["Perpetual futures", "Spot"],
-                        default="Perpetual futures",
-                        label_visibility="collapsed",
-                        width="stretch",
-                    )
-                    == "Spot"
-                )
+                spot = select_market()
                 symbols = tuple(LIVE_INSTRUMENTS) if spot and url and token else SYMBOLS
                 spot_settings = (
                     (url, token)
@@ -936,17 +945,12 @@ def live_terminal(workspace):
                 )
             with strip, st.container(key="cloud_ticker_strip"):
                 trade_quotes(symbol, spot_settings)
+        st.html(
+            '<a class="w-ticket-jump" href="#wedge-order-ticket">Go to order ticket</a>'
+        )
         trade(symbol, spot_settings)
     else:
-        spot = (
-            st.segmented_control(
-                "Market source",
-                ["Perpetual futures", "Spot"],
-                default="Perpetual futures",
-                label_visibility="collapsed",
-            )
-            == "Spot"
-        )
+        spot = select_market()
         symbols = tuple(LIVE_INSTRUMENTS) if spot and url and token else SYMBOLS
         symbol = symbols[0]
         spot_settings = (
