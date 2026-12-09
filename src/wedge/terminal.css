@@ -7,7 +7,7 @@
 [data-testid="stAppViewContainer"]{background:radial-gradient(ellipse at 0 0,#14243a 0,transparent 28rem),var(--canvas)}
 [data-testid="stHeader"]{background:transparent;height:0;min-height:0;overflow:visible;pointer-events:none}
 [data-testid="stHeader"] *{pointer-events:auto}
-[data-testid="stMainBlockContainer"]{max-width:100%;padding:.65rem 1rem 1rem}
+[data-testid="stMainBlockContainer"]{max-width:100%;padding:.5rem 1rem 1rem}
 [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"]{gap:.45rem}
 :is(button,input,select,[role="button"],[role="combobox"]){touch-action:manipulation}
 :is(button,input,select,a,[role="button"],[role="combobox"],[tabindex]):focus-visible{
