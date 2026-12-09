@@ -251,7 +251,7 @@ st.html("""
   <div class="w-wordmark"><i class="w-logo" aria-hidden="true"></i>
     <div><h1>Wedge</h1><small>Multi-venue trading · Intraday P&L and risk</small></div>
   </div>
-  <div class="w-chip"><i class="w-dot"></i>PAPER TRADING</div>
+  <div class="w-chip"><i class="w-dot" aria-hidden="true"></i>PAPER TRADING</div>
 </header>
 """)
 

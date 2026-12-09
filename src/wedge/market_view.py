@@ -134,7 +134,7 @@ def venue_label(name):
     name = venue_name(name)
     color = VENUE_COLORS.get(name, "#a8bad1")
     return (
-        f'<span class="w-venue"><i class="w-dot" style="color:{color}"></i>'
+        f'<span class="w-venue"><i class="w-dot" aria-hidden="true" style="color:{color}"></i>'
         f"{escape(name)}</span>"
     )
 
@@ -411,8 +411,8 @@ def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
     price_format = f",.{places}f"
     if view == "Depth":
         st.html(
-            '<div class="w-legend"><span class="w-pos"><i class="w-dot"></i>Bids</span>'
-            '<span class="w-neg"><i class="w-dot"></i>Asks</span></div>'
+            '<div class="w-legend"><span class="w-pos"><i class="w-dot" aria-hidden="true"></i>Bids</span>'
+            '<span class="w-neg"><i class="w-dot" aria-hidden="true"></i>Asks</span></div>'
         )
         depth_chart(venues, mid, unit, price_format)
         return
@@ -492,7 +492,39 @@ def persona_label(persona):
     }[persona]
 
 
+def confirm_action(key, label, *, confirm_label=None, container=st, width="content"):
+    """Gate a destructive Streamlit button behind an inline confirmation step."""
+    pending_key = f"_confirm_{key}"
+    if st.session_state.get(pending_key):
+        with container.container(horizontal=True, gap="small"):
+            if st.button(
+                confirm_label or f"Confirm {label.lower()}",
+                key=f"{key}_confirm",
+                type="primary",
+                width=width,
+            ):
+                st.session_state.pop(pending_key, None)
+                return True
+            if st.button("Cancel", key=f"{key}_cancel", width=width):
+                st.session_state.pop(pending_key, None)
+                st.rerun()
+        return False
+    if container.button(label, key=f"{key}_trigger", width=width):
+        st.session_state[pending_key] = True
+        st.rerun()
+    return False
+
+
 def workspace_selector(workspaces):
+    params = st.query_params
+    if "_desk_nav_start" not in st.session_state:
+        requested_persona = params.get("persona")
+        if requested_persona in workspaces and "desk_persona" not in st.session_state:
+            st.session_state["desk_persona"] = requested_persona
+        starting_persona = st.session_state.get("desk_persona", next(iter(workspaces)))
+        st.session_state["_desk_nav_start"] = (starting_persona, params.get("tab"))
+    starting_persona, starting_tab = st.session_state["_desk_nav_start"]
+
     with st.container(
         key="desk_nav",
         horizontal=True,
@@ -509,13 +541,24 @@ def workspace_selector(workspaces):
             format_func=persona_label,
             key="desk_persona",
         )
-        workspaces = workspaces[persona]
-        return (
+        choices = workspaces[persona]
+        default_tab = (
+            starting_tab
+            if persona == starting_persona and starting_tab in choices
+            else choices[0]
+        )
+        selected = (
             tabs.segmented_control(
                 "Workspace",
-                workspaces,
-                default=workspaces[0],
+                choices,
+                default=default_tab,
                 label_visibility="collapsed",
+                key=f"desk_workspace_{persona}",
             )
-            or workspaces[0]
+            or choices[0]
         )
+        if params.get("persona") != persona:
+            params["persona"] = persona
+        if params.get("tab") != selected:
+            params["tab"] = selected
+        return selected

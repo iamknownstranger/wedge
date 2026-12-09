@@ -1,6 +1,7 @@
 """Wedge execution terminal with live markets and an independent replay workspace."""
 
 import gzip
+import importlib
 import json
 import os
 import sys
@@ -12,13 +13,28 @@ from uuid import uuid4
 import altair as alt
 import streamlit as st
 
-# Community Cloud runs the script from this subdirectory on the repository root.
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+# Streamlit watches the entrypoint directory and PYTHONPATH directories.
+# Include the repository root so changes to sibling modules trigger reloads.
+watch_path = os.environ.get("PYTHONPATH", "")
+if str(ROOT) not in watch_path.split(os.pathsep):
+    os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (str(ROOT), watch_path)))
+
+# Cloud can rerun the entrypoint before imported sibling modules are evicted.
+from src.wedge import presentation  # noqa: E402
+
+if not hasattr(presentation, "symbol_label"):
+    importlib.reload(presentation)
+
+from src.wedge import market_view  # noqa: E402
+
+if not hasattr(market_view, "confirm_action"):
+    importlib.reload(market_view)
 
 from cloud.sandbox import sandbox  # noqa: E402
 from cloud.terminal import instrument_price, live_terminal  # noqa: E402
-from src.wedge import market_view  # noqa: E402
 from src.wedge.instruments import LIVE_INSTRUMENTS  # noqa: E402
 from src.wedge.live_view import POLICIES, preset_limit  # noqa: E402
 from src.wedge.presentation import symbol_label, venue_name  # noqa: E402
@@ -352,7 +368,11 @@ def paper_replay(*, strategy=False):
             st.caption("No paper fills through this replay frame.")
     else:
         show_data(tape, path)
-    if desk.reports and st.button("Reset paper session"):
+    if desk.reports and market_view.confirm_action(
+        "reset_paper_session",
+        "Reset paper session",
+        confirm_label="Confirm reset",
+    ):
         st.session_state.pop("replay_intent", None)
         st.session_state.pop("replay_receipt", None)
         st.session_state["paper_replay"] = PaperReplay()
@@ -366,7 +386,7 @@ def main():
           <div class="w-wordmark"><i class="w-logo" aria-hidden="true"></i>
             <div><h1>Wedge</h1><small>Multi-venue trading · Intraday P&L and risk</small></div>
           </div>
-          <div class="w-chip"><i class="w-dot"></i>PAPER TRADING</div>
+          <div class="w-chip"><i class="w-dot" aria-hidden="true"></i>PAPER TRADING</div>
         </header>
         """
     )

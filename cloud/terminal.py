@@ -23,7 +23,7 @@ from cloud.personas import (
 )
 from cloud.pretrade import HIERARCHY, PM_BY_BOOK, Mode
 from cloud.pump import ExecutionPump
-from cloud.strategy import BotFloor
+from cloud.strategy import BOT_BOOKS, BotFloor
 from cloud.streams import FEEDS, SYMBOLS, VenueStreams
 from src.wedge import market_view
 from src.wedge.instruments import LIVE_INSTRUMENTS, VENUES
@@ -102,6 +102,39 @@ def use_best_price(spot_settings, symbol, price_key, buy):
 @st.fragment(run_every=0.5)
 def order_ticket(symbol, spot_settings):
     desk, markets, _ = refresh_desk(spot_settings)
+    with st.container(key="panel_ticket"):
+        render_order_ticket(desk, markets, symbol, spot_settings)
+    with st.container(key="panel_bot_pnl"):
+        bot_pnl(desk, spot_settings)
+
+
+def bot_pnl(desk, spot_settings):
+    market_view.heading("Bot P&L", "Realized + unrealized · USD")
+    floor_key = "cloud_spot_desk_floor" if spot_settings else "cloud_desk_floor"
+    floor = st.session_state[floor_key]
+    enabled = setting("WEDGE_BOT_FLOOR") != "off"
+    with desk.lock:
+        _, books = desk.risk()
+        pnl = {row["book"]: row["realized"] + row["unrealized"] for row in books}
+    values = [pnl.get(book, Decimal(0)) for book in BOT_BOOKS]
+
+    def row(label, value, state="", total=False):
+        color = "w-pos" if value > 0 else "w-neg" if value < 0 else ""
+        status = f'<span class="w-bot-state">{state}</span>' if state else ""
+        return (
+            f'<div class="w-bot-row{" w-bot-total" if total else ""}">'
+            f'<dt>{escape(label)}{status}</dt><dd class="{color}">{usd(value)}</dd></div>'
+        )
+
+    rows = [
+        row(book, value, "Enabled" if enabled and floor.enabled[book] else "Paused")
+        for book, value in zip(BOT_BOOKS, values, strict=True)
+    ]
+    rows.append(row("Total bot P&L", sum(values), total=True))
+    st.html(f'<dl class="w-bot-pnl">{"".join(rows)}</dl>')
+
+
+def render_order_ticket(desk, markets, symbol, spot_settings):
     mode = desk.gateway.modes.get("global", Mode.NORMAL)
     if mode != Mode.NORMAL:
         st.warning(f"Desk risk mode · {mode.name.replace('_', ' ')}")
@@ -298,7 +331,7 @@ def trade(symbol, chart, spot_settings):
         market, ticket = st.columns([1.63, 1], gap="small")
     with market.container(key="panel_market"):
         trade_market(symbol, chart, spot_settings)
-    with ticket.container(key="panel_ticket"):
+    with ticket:
         order_ticket(symbol, spot_settings)
 
 
@@ -338,15 +371,26 @@ def risk_controls(desk, *, quick=False):
             format_func=risk_scope_label,
         )
         current = desk.gateway.modes.get(scope, Mode.NORMAL)
-        modes.caption(f"Current · {current.name.replace('_', ' ').title()}")
         target = modes.selectbox(
             "Trading mode",
             list(Mode),
             index=current,
             format_func=lambda mode: mode.name.replace("_", " ").title(),
-            key=f"risk_mode_{scope}",
+            key=f"risk_mode_{scope}_{current.name.lower()}",
         )
-        if action.button("Apply mode", disabled=target == current, width="stretch"):
+        if target != current and target != Mode.NORMAL:
+            apply = market_view.confirm_action(
+                f"risk_apply_{scope}_{target.name.lower()}",
+                "Apply mode",
+                confirm_label=f"Confirm {target.name.replace('_', ' ').lower()}",
+                container=action,
+                width="stretch",
+            )
+        else:
+            apply = action.button(
+                "Apply mode", disabled=target == current, width="stretch"
+            )
+        if apply:
             with desk.lock:
                 desk.set_mode(scope, target)
             st.rerun()
@@ -358,7 +402,12 @@ def risk_controls(desk, *, quick=False):
                 (Mode.REDUCE_ONLY, Mode.HALTED),
                 strict=True,
             ):
-                if column.button(label, width="stretch"):
+                if market_view.confirm_action(
+                    f"risk_quick_{scope}_{mode.name.lower()}",
+                    label,
+                    container=column,
+                    width="stretch",
+                ):
                     desk.set_mode(scope, mode)
                     st.rerun()
         st.dataframe(

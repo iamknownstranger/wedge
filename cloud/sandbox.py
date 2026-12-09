@@ -30,7 +30,13 @@ def sandbox(tape):
     frames = tape["frames"]
     play, step, reset, rate = st.columns([1, 1, 1, 2], vertical_alignment="bottom")
     speed = rate.selectbox("Replay speed", ("1x", "10x", "Max speed"))
-    if reset.button("Reset replay"):
+    if market_view.confirm_action(
+        "reset_replay_sandbox",
+        "Reset replay",
+        confirm_label="Confirm reset",
+        container=reset,
+        width="stretch",
+    ):
         del st.session_state["desk_twin"]
         st.rerun()
     if play.button("Pause" if saved["until"] is not None else "Play"):

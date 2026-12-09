@@ -2,6 +2,7 @@ import json
 import time
 import unittest
 from decimal import Decimal
+from html import escape
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -336,8 +337,36 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(
                 app.session_state[f"live_order_False_{SYMBOL}_Sell_price"], 99.0
             )
+            desk.positions["stat_arb", SYMBOL] = (Decimal(1), Decimal(99), Decimal(2))
+            desk.positions["mm_passive", SYMBOL] = (
+                Decimal(-1),
+                Decimal(100),
+                Decimal(0),
+            )
+            desk.positions["exec_rebal", SYMBOL] = (
+                Decimal(0),
+                Decimal(0),
+                Decimal("1.25"),
+            )
+            app.run()
+            bot_card = next(
+                widget.proto.body
+                for widget in app.get("html")
+                if "Total bot P&amp;L" in widget.proto.body
+            )
+            for label, amount in (
+                ("stat_arb", "$5.00"),
+                ("mm_passive", "-$2.00"),
+                ("exec_rebal", "$1.25"),
+                ("Total bot P&L", "$4.25"),
+            ):
+                row = bot_card.split(f"<dt>{escape(label)}", 1)[1].split("</div>", 1)[0]
+                self.assertIn(f">{amount}</dd>", row)
             app.get("button_group")[0].set_value("Orders").run()
             self.assertFalse(app.exception)
+            self.assertFalse(
+                any("Current ·" in caption.value for caption in app.caption)
+            )
             self.assertTrue(
                 any(entry.label == "Trading mode" for entry in app.selectbox)
             )
@@ -367,4 +396,62 @@ class TerminalTests(unittest.TestCase):
             self.assertTrue(
                 any(slider.label == "Replay frame" for slider in app.slider)
             )
+            self.assertEqual(app.query_params["persona"], "Execution Trader / PM")
+            self.assertEqual(app.query_params["tab"], "Replay")
+        streams.clear()
+
+    def test_risk_quick_actions_require_confirmation_and_honor_query_params(self):
+        from cloud.pretrade import Mode
+
+        streams.clear()
+        clock = Clock()
+        with (
+            patch("cloud.terminal.VenueStreams") as fake,
+            patch(
+                "cloud.terminal.LiveDesk",
+                side_effect=lambda **options: make_desk(clock, **options),
+            ),
+            patch.dict(
+                "os.environ",
+                {"WEDGE_PAPER_EXECUTION_PUMP": "off", "WEDGE_BOT_FLOOR": "off"},
+            ),
+        ):
+            fake.return_value.snapshot.return_value = (
+                {SYMBOL: [book()]},
+                {"hyperliquid": 12},
+            )
+            app = AppTest.from_file(
+                str(Path(__file__).resolve().parents[1] / "cloud" / "app.py"),
+                default_timeout=15,
+            )
+            app.query_params["persona"] = "CRO / Risk Manager"
+            app.query_params["tab"] = "Risk"
+            app.run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.get("button_group")[0].value, "Risk")
+            desk = app.session_state["cloud_desk"]
+            self.assertEqual(desk.gateway.modes.get("global", Mode.NORMAL), Mode.NORMAL)
+            next(
+                button for button in app.button if button.label == "Halt and cancel"
+            ).click().run()
+            self.assertEqual(desk.gateway.modes.get("global", Mode.NORMAL), Mode.NORMAL)
+            next(
+                button
+                for button in app.button
+                if button.label == "Confirm halt and cancel"
+            ).click().run()
+            self.assertEqual(desk.gateway.modes.get("global"), Mode.HALTED)
+            mode_picker = next(
+                widget for widget in app.selectbox if widget.label == "Trading mode"
+            )
+            self.assertEqual(mode_picker.value, Mode.HALTED)
+            mode_picker.set_value(Mode.REDUCE_ONLY).run()
+            next(
+                button for button in app.button if button.label == "Apply mode"
+            ).click().run()
+            self.assertEqual(desk.gateway.modes.get("global"), Mode.HALTED)
+            next(
+                button for button in app.button if button.label == "Confirm reduce only"
+            ).click().run()
+            self.assertEqual(desk.gateway.modes.get("global"), Mode.REDUCE_ONLY)
         streams.clear()
