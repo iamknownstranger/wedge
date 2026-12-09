@@ -115,6 +115,7 @@ div[class*="st-key-panel_"] [data-testid="stVerticalBlock"]{gap:.4rem}
 .w-title h2{font-size:.94rem!important;padding:0;margin:0;letter-spacing:-.02em;scroll-margin-top:3rem;text-wrap:balance}
 .w-title span{font-size:.72rem;color:var(--muted);text-align:right}
 .w-ticket-jump{display:none}
+[data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > :has(.w-ticket-jump){display:none}
 .w-table-scroll{width:100%;min-width:0;overflow-x:auto;overscroll-behavior:contain}
 .w-table{border-collapse:collapse;width:100%;table-layout:auto;font-variant-numeric:tabular-nums;color:var(--text)}
 .w-table th,.w-table td{padding:.28rem .16rem;white-space:nowrap;text-align:right;font-size:.72rem;transition:background-color .15s ease}
@@ -216,6 +217,7 @@ div[class*="st-key-panel_"] [data-testid="stVerticalBlock"]{gap:.4rem}
   .w-value{font-size:.96rem}.w-lead .w-value{font-size:1.08rem}
 }
 @media(max-width:768px){
+  [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > :has(.w-ticket-jump){display:block}
   .w-ticket-jump{display:inline-flex;align-items:center;min-height:44px;color:var(--mint)}
   .w-ticket-jump:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
   .st-key-cloud_trade_layout [data-testid="stHorizontalBlock"]:has(.st-key-panel_market):has(.st-key-panel_ticket) > [data-testid="stColumn"],
