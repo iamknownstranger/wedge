@@ -31,13 +31,13 @@ def table(headers, rows, label):
 
 
 VENUE_COLORS = {
-    "Kraken": "#c3a7ff",
+    "Kraken": "#56d8c9",
     "Coinbase": "#8eafff",
     "Bitstamp": "#78e1ad",
     "Bitfinex": "#eccb73",
     "Gemini": "#7fdded",
     "Hyperliquid": "#78e1ad",
-    "dYdX": "#c3a7ff",
+    "dYdX": "#ff9eb5",
     "Lighter": "#eccb73",
     "Extended": "#8eafff",
     "Paradex": "#ffa17c",
@@ -106,16 +106,23 @@ def quote_strip(venues, symbol, *, feed_label="Venue feeds"):
     blocks = []
     for label, value, block, color in cells:
         source = sources.get(label)
-        venue = f'<span class="w-source">{escape(source)}</span>' if source else ""
+        venue = (
+            f'<span class="w-source" translate="no">{escape(source)}</span>'
+            if source
+            else ""
+        )
         value_class = f"w-value {color}"
         if label == "Spread":
             value_class += " w-spread"
+        sr_attr = ' aria-label="No live quote"' if value == "—" else ""
         blocks.append(
             f'<div class="{block}"><span class="w-label">{escape(label)}</span>'
-            f'<span class="{value_class}">{escape(value)}</span>{venue}</div>'
+            f'<span class="{value_class}" translate="no"{sr_attr}>{escape(value)}</span>{venue}</div>'
         )
     body = "".join(blocks)
-    st.html(f'<div class="w-market">{body}</div>')
+    st.html(
+        f'<div class="w-market" role="region" aria-label="Live market quotes" aria-live="polite">{body}</div>'
+    )
 
 
 def ladder_rows(venues, side, count):
@@ -134,23 +141,31 @@ def venue_label(name):
     name = venue_name(name)
     color = VENUE_COLORS.get(name, "#a8bad1")
     return (
-        f'<span class="w-venue"><i class="w-dot" aria-hidden="true" style="color:{color}"></i>'
+        f'<span class="w-venue" translate="no"><i class="w-dot" aria-hidden="true" style="color:{color}"></i>'
         f"{escape(name)}</span>"
     )
 
 
 def book(venues, symbol):
     heading("Order book", "Top 5 levels per side")
+    bids = ladder_rows(venues, "bids", 5)
+    asks = ladder_rows(venues, "asks", 5)
+    if not bids and not asks:
+        st.html('<div class="w-empty">Awaiting live L2 depth…</div>')
+        return
     unit = symbol.split("-")[0]
     both = []
-    for side, color, title in (("bids", "w-pos", "Bid"), ("asks", "w-neg", "Ask")):
+    for side_rows, color, title in ((bids, "w-pos", "Bid"), (asks, "w-neg", "Ask")):
+        if not side_rows:
+            both.append(f'<div class="w-empty">Awaiting {title.lower()} depth…</div>')
+            continue
         rows = [
             (
                 venue_label(row["venue"]),
                 f'<strong class="{color}">{display(row["price"], LIVE_INSTRUMENTS[symbol].price_places)}</strong>',
                 display(row["size"], 5),
             )
-            for row in ladder_rows(venues, side, 5)
+            for row in side_rows
         ]
         both.append(table(["Venue", f"{title} · USD", unit], rows, f"{title} levels"))
     st.html('<div class="w-depth">' + "".join(both) + "</div>")
@@ -175,7 +190,15 @@ def websocket_rtt(row):
     return "Not reported"
 
 
-def venues_panel(venues, *, symbol=None, detail="Public WebSockets", live_label="Live"):
+def venues_panel(
+    venues,
+    *,
+    symbol=None,
+    detail="Public WebSockets",
+    live_label="Live",
+    expanded=False,
+    detail_height=225,
+):
     heading("Venue comparison", detail)
     rows = []
     for v in venues:
@@ -192,12 +215,12 @@ def venues_panel(venues, *, symbol=None, detail="Public WebSockets", live_label=
         )
     st.html(
         table(
-            ["Venue", "Status", "WS RTT", "Taker fee", "Updates"],
+            ["Venue", "Status", "WS RTT", "Fee", "Upd/s"],
             rows,
             "Venue comparison",
         )
     )
-    with st.expander("Quote and feed detail"):
+    with st.expander("Quote and feed detail", expanded=expanded):
         has_https = any("request_ms" in venue for venue in venues)
         if has_https:
             st.caption("HTTPS feeds report request time instead of WebSocket RTT.")
@@ -224,6 +247,7 @@ def venues_panel(venues, *, symbol=None, detail="Public WebSockets", live_label=
             ],
             hide_index=True,
             width="stretch",
+            height=detail_height,
             column_config={
                 **(
                     {
@@ -247,7 +271,7 @@ def chart_theme(chart):
     return (
         chart.configure(
             background="transparent",
-            padding={"left": 4, "right": 8, "top": 5, "bottom": 4},
+            padding={"left": 4, "right": 22, "top": 5, "bottom": 4},
         )
         .configure_view(stroke=None)
         .configure_axis(
@@ -278,7 +302,7 @@ def depth_rows(venues):
     return rows
 
 
-def depth_chart(venues, mid, unit, price_format):
+def depth_chart(venues, mid, unit, price_format, *, height=272):
     rows = depth_rows(venues)
     if not rows:
         st.info("Waiting for fresh order-book depth.")
@@ -326,7 +350,7 @@ def depth_chart(venues, mid, unit, price_format):
             .encode(x="price:Q")
         )
     st.altair_chart(
-        chart_theme(alt.layer(*layers).properties(height=210)), width="stretch"
+        chart_theme(alt.layer(*layers).properties(height=height)), width="stretch"
     )
 
 
@@ -403,7 +427,9 @@ def quote_price_rows(samples):
             }
 
 
-def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
+def market_chart(
+    venues, symbol, view, *, history_key="wedge_quote_history", height=272
+):
     _, _, mid = top_quotes(venues)
     samples = remember_quotes({symbol: venues}, history_key)[symbol]
     unit = symbol.split("-")[0]
@@ -414,7 +440,7 @@ def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
             '<div class="w-legend"><span class="w-pos"><i class="w-dot" aria-hidden="true"></i>Bids</span>'
             '<span class="w-neg"><i class="w-dot" aria-hidden="true"></i>Asks</span></div>'
         )
-        depth_chart(venues, mid, unit, price_format)
+        depth_chart(venues, mid, unit, price_format, height=height)
         return
     recent = [sample for sample in samples if sample["epoch"] >= time() - 300]
     rows = list(quote_price_rows(recent))
@@ -456,13 +482,14 @@ def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
                 "series:N",
                 title=None,
                 legend=alt.Legend(
-                    labelFontSize=10,
+                    labelFontSize=9.5,
                     symbolType="stroke",
-                    symbolSize=65,
+                    symbolSize=50,
                     symbolStrokeWidth=2,
-                    columnPadding=8,
+                    columnPadding=7,
+                    rowPadding=2,
                     columns=min(4, len(names)),
-                    offset=5,
+                    offset=2,
                 ),
                 scale=alt.Scale(
                     domain=names,
@@ -478,7 +505,7 @@ def market_chart(venues, symbol, view, *, history_key="wedge_quote_history"):
                 alt.Tooltip("ask:Q", format=price_format, title="Ask"),
             ],
         )
-        .properties(height=210)
+        .properties(height=height)
     )
     st.altair_chart(chart_theme(chart), width="stretch")
 
@@ -515,7 +542,7 @@ def confirm_action(key, label, *, confirm_label=None, container=st, width="conte
     return False
 
 
-def workspace_selector(workspaces):
+def workspace_selector(workspaces, *, brand_html=None):
     params = st.query_params
     if "_desk_nav_start" not in st.session_state:
         requested_persona = params.get("persona")
@@ -532,6 +559,8 @@ def workspace_selector(workspaces):
         vertical_alignment="center",
         gap="small",
     ):
+        if brand_html:
+            st.html(brand_html)
         tabs = st.container(key="desk_tabs", width="content")
         picker = st.container(key="desk_view_picker", width=158)
         persona = picker.selectbox(

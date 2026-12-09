@@ -23,8 +23,9 @@ from cloud.personas import (
 )
 from cloud.pretrade import HIERARCHY, PM_BY_BOOK, Mode
 from cloud.pump import ExecutionPump
+from cloud.spot_streams import SpotStreams
 from cloud.strategy import BOT_BOOKS, BotFloor
-from cloud.streams import FEEDS, SYMBOLS, VenueStreams
+from cloud.streams import FEEDS, PERPETUAL_VENUES, SYMBOLS, VenueStreams
 from src.wedge import market_view
 from src.wedge.instruments import LIVE_INSTRUMENTS, VENUES
 from src.wedge.live_view import POLICIES, preset_limit
@@ -59,12 +60,18 @@ EVENT = {
 
 
 @st.cache_resource
-def streams(venues=tuple(FEEDS)):
+def streams(venues=PERPETUAL_VENUES):
     return VenueStreams(venues)
 
 
+@st.cache_resource
+def spot_streams():
+    return SpotStreams()
+
+
 def order_fields(container, settings, unit, qty, limit, prefix):
-    quantity = container.number_input(
+    qty_col, price_col = container.columns(2, gap="small")
+    quantity = qty_col.number_input(
         f"Quantity · {unit}",
         float(SCALE),
         1_000_000_000.0,
@@ -73,7 +80,7 @@ def order_fields(container, settings, unit, qty, limit, prefix):
         format="%.8f",
         key=f"{prefix}_qty",
     )
-    price = container.number_input(
+    price = price_col.number_input(
         "Limit · USD",
         float(settings.price_step),
         10_000_000.0,
@@ -81,7 +88,7 @@ def order_fields(container, settings, unit, qty, limit, prefix):
         step=float(settings.price_step),
         format=f"%.{settings.price_places}f",
         key=f"{prefix}_price",
-        placeholder="Best available" if limit is None else None,
+        placeholder="Best quote…" if limit is None else None,
         required=limit is not None,
     )
     return Decimal(f"{quantity:.8f}"), (
@@ -97,19 +104,24 @@ def use_best_price(spot_settings, symbol, price_key, buy):
         st.session_state[price_key] = preset_limit(
             reference, LIVE_INSTRUMENTS[symbol].price_step, buy
         )
+        st.session_state.pop("live_review", None)
 
 
 @st.fragment(run_every=0.5)
 def order_ticket(symbol, spot_settings):
     desk, markets, _ = refresh_desk(spot_settings)
-    with st.container(key="panel_ticket"):
-        render_order_ticket(desk, markets, symbol, spot_settings)
+    render_order_ticket(desk, markets, symbol, spot_settings)
+
+
+@st.fragment(run_every=0.5)
+def bot_pnl_panel(spot_settings):
+    desk, _, _ = refresh_desk(spot_settings)
     with st.container(key="panel_bot_pnl"):
         bot_pnl(desk, spot_settings)
 
 
 def bot_pnl(desk, spot_settings):
-    market_view.heading("Bot P&L", "Realized + unrealized · USD")
+    market_view.heading("Trading bot P&L", "Realized + unrealized · USD")
     floor_key = "cloud_spot_desk_floor" if spot_settings else "cloud_desk_floor"
     floor = st.session_state[floor_key]
     enabled = setting("WEDGE_BOT_FLOOR") != "off"
@@ -131,7 +143,42 @@ def bot_pnl(desk, spot_settings):
         for book, value in zip(BOT_BOOKS, values, strict=True)
     ]
     rows.append(row("Total bot P&L", sum(values), total=True))
-    st.html(f'<dl class="w-bot-pnl">{"".join(rows)}</dl>')
+    st.html(
+        f'<dl class="w-bot-pnl" translate="no" style="margin:0;padding:0;padding-inline-start:0">{"".join(rows)}</dl>'
+    )
+
+
+def resolve_order(
+    desk, settings, book, symbol, buy, qty, limit, policy, tif, *, strict=True
+):
+    """Build an Order using an explicit limit or the best live quote for preview/submit."""
+    order = Order(
+        uuid4().hex,
+        book,
+        symbol,
+        1 if buy else -1,
+        qty,
+        limit if limit is not None else settings.price_step,
+        Route(POLICIES[policy]),
+        tif=tif,
+    )
+    with desk.lock:
+        prices = [q.price for q in desk.quotes(order) if q.side == order.side]
+    if not prices and limit is None:
+        if strict:
+            raise ValueError(
+                "No live depth is available for this side and routing policy."
+            )
+        return None
+    if limit is None and tif in {"GTC", "POST_ONLY"} and strict:
+        raise ValueError("Enter an explicit limit for a resting order.")
+    if limit is None:
+        best_price = min(prices) if buy else max(prices)
+        order = replace(
+            order,
+            limit=Decimal(str(preset_limit(best_price, settings.price_step, buy))),
+        )
+    return order
 
 
 def render_order_ticket(desk, markets, symbol, spot_settings):
@@ -143,7 +190,7 @@ def render_order_ticket(desk, markets, symbol, spot_settings):
     unit = symbol.split("-")[0]
     with st.container(key="cloud_ticket_actions"):
         side_column, best = st.columns(
-            [2, 1], gap="small", vertical_alignment="center", wrap=False
+            [1.35, 1], gap="small", vertical_alignment="center", wrap=False
         )
         side = (
             side_column.segmented_control(
@@ -167,12 +214,16 @@ def render_order_ticket(desk, markets, symbol, spot_settings):
         args=(spot_settings, symbol, f"{prefix}_price", buy),
         width="stretch",
     )
-    algo = Algo(st.selectbox("Execution", list(Algo), key=f"{prefix}_algo"))
+    exec_col, policy_col = st.columns(2, gap="small")
+    algo = Algo(exec_col.selectbox("Execution", list(Algo), key=f"{prefix}_algo"))
+    policy = policy_col.selectbox(
+        "Routing policy", list(POLICIES), key=f"{prefix}_policy"
+    )
     with st.form(prefix, border=False, enter_to_submit=False):
         qty, limit = order_fields(
             st, settings, unit, settings.default_quantity, None, prefix
         )
-        book_column, tif_column = st.columns(2)
+        book_column, tif_column = st.columns(2, gap="small")
         book = book_column.selectbox("Book", BOOKS, format_func=str.title)
         tifs = {
             Algo.DIRECT: ("IOC", "GTC", "FOK", "POST_ONLY"),
@@ -207,43 +258,24 @@ def render_order_ticket(desk, markets, symbol, spot_settings):
                 )
             )
         execution = Execution(algo, duration, interval, participation, display)
-        policy = st.selectbox("Routing policy", list(POLICIES))
-        primary, secondary = st.columns([1.15, 1], gap="small")
-        submit = primary.form_submit_button(
-            "Submit order",
-            type="primary",
-            width="stretch",
-            disabled=len(desk.orders) >= MAX_ORDERS or mode == Mode.HALTED,
-        )
-        review = secondary.form_submit_button("Review route", width="stretch")
+        with st.container(key=f"ticket_submit_{'buy' if buy else 'sell'}"):
+            primary, secondary = st.columns([1.15, 1], gap="small")
+            submit = primary.form_submit_button(
+                "Submit order",
+                type="primary",
+                width="stretch",
+                disabled=len(desk.orders) >= MAX_ORDERS or mode == Mode.HALTED,
+            )
+            review = secondary.form_submit_button("Review route", width="stretch")
+        if mode == Mode.HALTED:
+            st.caption("Trading is halted by desk risk controls.")
+        elif len(desk.orders) >= MAX_ORDERS:
+            st.caption(f"Session limit reached ({MAX_ORDERS} paper orders).")
     if submit or review:
         try:
-            order = Order(
-                uuid4().hex,
-                book,
-                symbol,
-                1 if buy else -1,
-                qty,
-                limit if limit is not None else settings.price_step,
-                Route(POLICIES[policy]),
-                tif=tif,
+            order = resolve_order(
+                desk, settings, book, symbol, buy, qty, limit, policy, tif
             )
-            with desk.lock:
-                prices = [q.price for q in desk.quotes(order) if q.side == order.side]
-            if not prices and limit is None:
-                raise ValueError(
-                    "No live depth is available for this side and routing policy."
-                )
-            if limit is None and tif in {"GTC", "POST_ONLY"}:
-                raise ValueError("Enter an explicit limit for a resting order.")
-            if limit is None:
-                best_price = min(prices) if buy else max(prices)
-                order = replace(
-                    order,
-                    limit=Decimal(
-                        str(preset_limit(best_price, settings.price_step, buy))
-                    ),
-                )
             if submit:
                 with desk.lock:
                     receipt = desk.submit(order, execution)
@@ -276,16 +308,28 @@ def render_order_ticket(desk, markets, symbol, spot_settings):
         filled = f"{STATUS[order.status]} · {order.filled:f} {unit} filled · {order.order_id[:8]}"
         feedback(f"{filled} · {detail}" if detail else filled)
     saved = st.session_state.get("live_review")
-    if not saved or saved[0] != scope:
+    if saved and saved[0] == scope:
+        preview_order = saved[1]
+    else:
+        preview_order = resolve_order(
+            desk, settings, book, symbol, buy, qty, limit, policy, tif, strict=False
+        )
+    if preview_order is None:
+        st.html('<div class="w-empty">Awaiting live depth for route preview…</div>')
         return
-    order = saved[1]
+    qty_display = (
+        market_view.display(preview_order.quantity, 8).rstrip("0").rstrip(".") or "0"
+    )
     st.caption(
-        f"{side} {order.quantity:f} {unit} · {order.limit:f} USD limit · {order.book.title()} · {order.tif}"
+        f"{side} {qty_display} {unit} · "
+        f"{instrument_price(preview_order.limit, symbol)} USD limit · "
+        f"{preview_order.book.title()} · {preview_order.tif}"
     )
     with desk.lock:
-        comparison = desk.preview(order)
+        comparison = desk.preview(preview_order)
     st.html(
-        market_view.table(
+        '<div class="w-route-table">'
+        + market_view.table(
             ["Route", "Fillable", "All-in USD", "Fee USD"],
             [
                 (
@@ -298,6 +342,7 @@ def render_order_ticket(desk, markets, symbol, spot_settings):
             ],
             "Route comparison",
         )
+        + "</div>"
     )
 
 
@@ -312,30 +357,63 @@ def trade_market(symbol, chart, spot_settings):
     markets, _ = market_snapshot(spot_settings)
     venues = markets.get(symbol, [])
     spot = spot_settings is not None
-    market_view.heading(
-        "Liquidity depth" if chart == "Depth" else "Live quotes",
-        "Spot · USD" if spot else "Perpetual futures · USD",
-    )
     market_view.market_chart(venues, symbol, chart, history_key=f"cloud_{spot}")
     market_view.book(venues, symbol)
+
+
+@st.fragment(run_every="2s")
+def trade_feeds(symbol, spot_settings):
+    markets, _ = market_snapshot(spot_settings)
+    venues = markets.get(symbol, [])
+    spot = spot_settings is not None
     market_view.venues_panel(
         venues,
         symbol=symbol,
-        detail="Authorized spot feeds" if spot else "Public market feeds",
+        detail="Spot market feeds" if spot else "Public market feeds",
+        detail_height=190,
+    )
+    st.caption(
+        "WS ping/pong RTT · HTTPS request latency in detail · Modeled taker fees"
     )
 
 
-def trade(symbol, chart, spot_settings):
-    trade_quotes(symbol, spot_settings)
+def trade(symbol, spot_settings):
     with st.container(key="cloud_trade_layout"):
-        market, ticket = st.columns([1.63, 1], gap="small")
+        market, feeds, ticket = st.columns([1.34, 1.14, 1.04], gap="small")
     with market.container(key="panel_market"):
+        hdr_col, toggle_col = st.columns(
+            [1.85, 1], gap="small", vertical_alignment="center"
+        )
+        chart = (
+            toggle_col.segmented_control(
+                "Chart",
+                ["Price", "Depth"],
+                default="Price",
+                label_visibility="collapsed",
+                key="trade_chart_switch",
+                width="stretch",
+            )
+            or "Price"
+        )
+        with hdr_col:
+            market_view.heading(
+                "Liquidity depth" if chart == "Depth" else "Live quotes",
+                "Spot · USD"
+                if spot_settings is not None
+                else "Perpetual futures · USD",
+            )
         trade_market(symbol, chart, spot_settings)
-    with ticket:
+    with feeds:
+        bot_pnl_panel(spot_settings)
+        with st.container(key="panel_feeds"):
+            trade_feeds(symbol, spot_settings)
+    with ticket.container(key="panel_ticket"):
         order_ticket(symbol, spot_settings)
 
 
 def usd(value):
+    if abs(value) < Decimal("0.005"):
+        value = Decimal(0)
     return f"{'-' if value < 0 else ''}${abs(value):,.2f}"
 
 
@@ -352,8 +430,8 @@ def risk_scope_label(scope):
     return "Firm" if scope == "global" else scope
 
 
-def risk_controls(desk, *, quick=False):
-    with st.expander("Pre-trade risk and kill switches", expanded=True):
+def risk_controls(desk, *, quick=False, table_height=165, expanded=True):
+    with st.expander("Pre-trade risk and kill switches", expanded=expanded):
         st.caption(
             "Applying Reduce only or Halted cancels working parents and children in the selected scope."
         )
@@ -436,15 +514,17 @@ def risk_controls(desk, *, quick=False):
             ],
             hide_index=True,
             width="stretch",
+            height=table_height,
         )
 
 
 def orders(desk):
-    market_view.heading("Orders", "Live paper execution")
-    risk_controls(desk)
     if not desk.orders:
+        market_view.heading("Orders", "Live paper execution")
+        risk_controls(desk, table_height=220)
         st.info("Submitted paper orders and execution reports will appear here.")
         return
+    market_view.heading("Orders", "Live paper execution")
     st.dataframe(
         [
             {
@@ -470,6 +550,7 @@ def orders(desk):
         ],
         hide_index=True,
         width="stretch",
+        height=145,
     )
     active = {order.order_id: order for order in desk.orders.values() if order.leaves}
     if active:
@@ -486,9 +567,11 @@ def orders(desk):
                 order.limit,
                 f"amend_{order_id}",
             )
-            amend, cancel = st.columns(2)
-            action_amend = amend.form_submit_button("Amend order")
-            action_cancel = cancel.form_submit_button("Cancel residual")
+            amend, cancel = st.columns(2, gap="small")
+            action_amend = amend.form_submit_button("Amend order", width="stretch")
+            action_cancel = cancel.form_submit_button(
+                "Cancel residual", width="stretch"
+            )
         try:
             if action_amend or action_cancel:
                 if action_amend:
@@ -499,7 +582,6 @@ def orders(desk):
         except ValueError as exc:
             st.warning(str(exc))
 
-    internal_crosses(desk)
     if desk.children:
         market_view.heading("Venue child orders", "Last 200 children")
         st.dataframe(
@@ -520,6 +602,7 @@ def orders(desk):
             ],
             hide_index=True,
             width="stretch",
+            height=145,
         )
     market_view.heading("Execution reports", "Last 200 events · UTC")
     st.dataframe(
@@ -548,7 +631,16 @@ def orders(desk):
         ],
         hide_index=True,
         width="stretch",
+        height=145,
     )
+    internal_crosses(desk)
+    risk_controls(desk, table_height=180, expanded=False)
+
+
+def clean_float(value):
+    if abs(value) < Decimal("0.005"):
+        return 0.0
+    return float(value)
 
 
 def portfolio(desk):
@@ -557,7 +649,7 @@ def portfolio(desk):
     if not positions:
         st.info("Paper fills appear here as marked positions and book risk.")
         return
-    columns = st.columns(4)
+    columns = st.columns(4, gap="small")
     labels = {
         "realized": "Realized P&L",
         "unrealized": "Unrealized P&L",
@@ -566,47 +658,97 @@ def portfolio(desk):
     }
     for column, (key, label) in zip(columns, labels.items()):
         column.metric(label, usd(sum(row[key] for row in books)))
-    for title, rows, metadata in (
-        ("Book risk", books, {"book": "Book"}),
-        (
-            "Positions",
-            positions,
+    market_view.heading("Positions")
+    pos_height = min(220, 38 + 35 * len(positions))
+    st.dataframe(
+        [
             {
-                "book": "Book",
-                "symbol": "Instrument",
-                "quantity": "Net quantity",
-                "mark": "Mark",
-                "mark_status": "Mark source",
-            },
-        ),
-    ):
-        market_view.heading(title)
+                label: (
+                    row[key].title()
+                    if key == "book"
+                    else symbol_label(row[key])
+                    if key == "symbol"
+                    else instrument_price(row[key], row["symbol"], extra_places=1)
+                    if key == "mark"
+                    else (clean_float(row[key]) if key in labels else float(row[key]))
+                    if isinstance(row[key], Decimal)
+                    else row[key]
+                )
+                for key, label in (
+                    {
+                        "book": "Book",
+                        "symbol": "Instrument",
+                        "quantity": "Net quantity",
+                        "mark": "Mark",
+                        "mark_status": "Mark source",
+                    }
+                    | labels
+                ).items()
+            }
+            for row in positions
+        ],
+        hide_index=True,
+        width="stretch",
+        height=pos_height,
+        column_config={
+            label: st.column_config.NumberColumn(format="dollar")
+            for label in labels.values()
+        },
+    )
+    book_height = min(205, 38 + 35 * len(books))
+    has_inventory = any(desk.inventory.values())
+    if has_inventory:
+        left, right = st.columns([1.15, 1], gap="small")
+        with left:
+            market_view.heading("Book risk")
+            st.dataframe(
+                [
+                    {
+                        label: (
+                            row[key].title()
+                            if key == "book"
+                            else clean_float(row[key])
+                            if isinstance(row[key], Decimal)
+                            else row[key]
+                        )
+                        for key, label in ({"book": "Book"} | labels).items()
+                    }
+                    for row in books
+                ],
+                hide_index=True,
+                width="stretch",
+                height=book_height,
+                column_config={
+                    label: st.column_config.NumberColumn(format="dollar")
+                    for label in labels.values()
+                },
+            )
+        with right:
+            venue_inventory(desk, height=220)
+    else:
+        market_view.heading("Book risk")
         st.dataframe(
             [
                 {
                     label: (
                         row[key].title()
                         if key == "book"
-                        else symbol_label(row[key])
-                        if key == "symbol"
-                        else instrument_price(row[key], row["symbol"], extra_places=1)
-                        if key == "mark"
-                        else float(row[key])
+                        else clean_float(row[key])
                         if isinstance(row[key], Decimal)
                         else row[key]
                     )
-                    for key, label in (metadata | labels).items()
+                    for key, label in ({"book": "Book"} | labels).items()
                 }
-                for row in rows
+                for row in books
             ],
             hide_index=True,
             width="stretch",
+            height=book_height,
             column_config={
                 label: st.column_config.NumberColumn(format="dollar")
                 for label in labels.values()
             },
         )
-    venue_inventory(desk)
     if any(position["mark_status"] != "Live" for position in positions):
         st.warning("Some positions use the last available mark.")
 
@@ -619,7 +761,7 @@ def pipeline(desk, markets, counts):
     for row in (row for rows in markets.values() for row in rows):
         venue = row["venue"]
         rates[venue] = rates.get(venue, 0) + row["updates_per_s"]
-    incoming, rate, reports = st.columns(3)
+    incoming, rate, reports = st.columns(3, gap="small")
     incoming.metric("Book updates received", f"{sum(counts.values()):,}")
     rate.metric("Book updates / second", rate_label(sum(rates.values())))
     reports.metric("Session execution reports", f"{desk.report_count:,}")
@@ -634,6 +776,7 @@ def pipeline(desk, markets, counts):
         ],
         hide_index=True,
         width="stretch",
+        height=248,
         column_config={
             "Book updates": st.column_config.NumberColumn(format="localized"),
         },
@@ -663,16 +806,18 @@ def market_source():
     if not configured:
         return streams()
     names = set(str(configured).lower().replace(",", " ").split())
-    selected = tuple(venue for venue in FEEDS if venue in names)
-    if not selected or names - FEEDS.keys():
+    selected = tuple(venue for venue in PERPETUAL_VENUES if venue in names)
+    if not selected or names - set(PERPETUAL_VENUES):
         raise ValueError("WEDGE_CLOUD_VENUES must list supported venue IDs.")
     return streams(selected)
 
 
 def market_snapshot(spot_settings):
-    return (
-        spot_snapshot(*spot_settings) if spot_settings else market_source().snapshot()
-    )
+    if spot_settings is None:
+        return market_source().snapshot()
+    if spot_settings[0]:
+        return spot_snapshot(*spot_settings)
+    return spot_streams().snapshot()
 
 
 def refresh_desk(spot_settings):
@@ -694,9 +839,13 @@ def refresh_desk(spot_settings):
         desk.synchronize(markets)
         if setting("WEDGE_BOT_FLOOR") != "off":
             st.session_state[floor_key].tick(desk)
-        if not spot and setting("WEDGE_PAPER_EXECUTION_PUMP") != "off":
+        if (not spot or not spot_settings[0]) and setting(
+            "WEDGE_PAPER_EXECUTION_PUMP"
+        ) != "off":
             if desk.pump is None:
-                desk.pump = ExecutionPump(desk, market_source())
+                desk.pump = ExecutionPump(
+                    desk, spot_streams() if spot else market_source()
+                )
             desk.pump.renew()
     market_view.remember_quotes(markets, f"cloud_{spot}")
     return desk, markets, counts
@@ -705,16 +854,16 @@ def refresh_desk(spot_settings):
 @st.fragment(run_every="2s")
 def live_workspace(workspace, symbol, spot_settings):
     desk, markets, counts = refresh_desk(spot_settings)
-    if spot_settings and not any(markets.values()):
+    if spot_settings and spot_settings[0] and not any(markets.values()):
         st.warning("The authorized spot feed is unavailable or stale.")
     if workspace == "Venues":
         with st.container(key="panel_cloud_venues"):
             market_view.venues_panel(
                 markets.get(symbol, []),
                 symbol=symbol,
-                detail="Authorized spot feeds"
-                if spot_settings
-                else "Public market feeds",
+                detail="Spot market feeds" if spot_settings else "Public market feeds",
+                expanded=True,
+                detail_height=252,
             )
             st.caption(
                 "RTT measures WebSocket ping-to-pong time. HTTPS request times are shown in feed detail. "
@@ -728,8 +877,12 @@ def live_workspace(workspace, symbol, spot_settings):
             portfolio(desk)
     elif workspace == "Risk":
         with desk.lock:
-            risk_controls(desk, quick=True)
-            risk_officer(desk)
+            left, right = st.columns([1.05, 1], gap="small")
+            with left:
+                risk_controls(desk, quick=True, table_height=165)
+                risk_officer(desk, show_matrix=False)
+            with right:
+                risk_officer(desk, show_summary=False)
     elif workspace == "Copilot":
         with desk.lock:
             copilot(desk)
@@ -750,41 +903,62 @@ def live_workspace(workspace, symbol, spot_settings):
 
 def live_terminal(workspace):
     url, token = setting("WEDGE_LIVE_BOOK_URL"), setting("WEDGE_LIVE_BOOK_TOKEN")
-    spot = (
-        bool(url and token)
-        and st.segmented_control(
-            "Market source",
-            ["Spot", "Perpetual futures"],
-            default="Spot",
-            label_visibility="collapsed",
-        )
-        != "Perpetual futures"
-    )
-    symbols = tuple(LIVE_INSTRUMENTS) if spot else SYMBOLS
-    symbol, chart = symbols[0], "Price"
-    if workspace in {"Trade", "Venues"}:
-        instrument, view = st.columns([3, 2], gap="small", vertical_alignment="center")
-        symbol = instrument.selectbox(
-            "Instrument",
-            symbols,
-            format_func=symbol_label,
-            label_visibility="collapsed",
-            key=f"trade_symbol_picker_{spot}",
-        )
-        if workspace == "Trade":
-            with view, st.container(horizontal=True, horizontal_alignment="right"):
-                chart = (
-                    st.segmented_control(
-                        "Chart",
-                        ["Price", "Depth"],
-                        default="Price",
-                        label_visibility="collapsed",
-                        key="trade_chart_switch",
-                    )
-                    or "Price"
-                )
-    spot_settings = (url, token) if spot else None
     if workspace == "Trade":
-        trade(symbol, chart, spot_settings)
+        with st.container(key="cloud_ticker_bar"):
+            left_ctrl, strip = st.columns(
+                [1.1, 4.1], gap="small", vertical_alignment="center"
+            )
+            with left_ctrl:
+                spot = (
+                    st.segmented_control(
+                        "Market source",
+                        ["Perpetual futures", "Spot"],
+                        default="Perpetual futures",
+                        label_visibility="collapsed",
+                        width="stretch",
+                    )
+                    == "Spot"
+                )
+                symbols = tuple(LIVE_INSTRUMENTS) if spot and url and token else SYMBOLS
+                spot_settings = (
+                    (url, token)
+                    if spot and url and token
+                    else ("", "")
+                    if spot
+                    else None
+                )
+                symbol = st.selectbox(
+                    "Instrument",
+                    symbols,
+                    format_func=symbol_label,
+                    label_visibility="collapsed",
+                    key=f"trade_symbol_picker_{spot}",
+                )
+            with strip, st.container(key="cloud_ticker_strip"):
+                trade_quotes(symbol, spot_settings)
+        trade(symbol, spot_settings)
     else:
+        spot = (
+            st.segmented_control(
+                "Market source",
+                ["Perpetual futures", "Spot"],
+                default="Perpetual futures",
+                label_visibility="collapsed",
+            )
+            == "Spot"
+        )
+        symbols = tuple(LIVE_INSTRUMENTS) if spot and url and token else SYMBOLS
+        symbol = symbols[0]
+        spot_settings = (
+            (url, token) if spot and url and token else ("", "") if spot else None
+        )
+        if workspace == "Venues":
+            symbol_col, _ = st.columns([1.2, 3.8], gap="small")
+            symbol = symbol_col.selectbox(
+                "Instrument",
+                symbols,
+                format_func=symbol_label,
+                label_visibility="collapsed",
+                key=f"trade_symbol_picker_{spot}",
+            )
         live_workspace(workspace, symbol, spot_settings)

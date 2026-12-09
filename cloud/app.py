@@ -119,8 +119,9 @@ def show_ticket(desk, index, symbol, venues):
             step=float(settings.price_step),
             format=f"%.{settings.price_places}f",
         )
-        policy = st.selectbox("Routing policy", list(POLICIES))
-        book = st.selectbox(
+        policy_col, book_col = st.columns(2, gap="small")
+        policy = policy_col.selectbox("Routing policy", list(POLICIES))
+        book = book_col.selectbox(
             "Book", ["macro", "hedge", "relative"], format_func=str.title
         )
         review = st.form_submit_button("Review route", type="primary", width="stretch")
@@ -155,7 +156,7 @@ def show_ticket(desk, index, symbol, venues):
         value_rows(routes, unit),
         hide_index=True,
         width="stretch",
-        height=248,
+        height=175,
         column_config={
             "All-in USD/unit": st.column_config.NumberColumn(
                 format=f"$%.{max(4, settings.price_places)}f"
@@ -209,7 +210,7 @@ def chart(samples, symbol):
                 alt.Tooltip("mid:Q", format=fmt),
             ],
         )
-        .properties(height=190)
+        .properties(height=195)
     )
     st.altair_chart(market_view.chart_theme(trend), width="stretch")
 
@@ -283,7 +284,7 @@ def paper_replay(*, strategy=False):
     with work:
         workspace = (
             st.segmented_control(
-                "Workspace",
+                "Replay view",
                 ["Trade", "Orders", "Portfolio", "Data"],
                 default="Trade",
             )
@@ -297,15 +298,22 @@ def paper_replay(*, strategy=False):
         f"{source} · Frame {index + 1}/{len(frames)} · {as_of:%Y-%m-%d %H:%M:%S} UTC"
     )
     if workspace == "Trade":
-        symbol = st.selectbox(
-            "Instrument",
-            list(LIVE_INSTRUMENTS),
-            format_func=symbol_label,
-        )
-        venues = venue_books(frame, symbol, interval)
-        market_view.quote_strip(venues, symbol, feed_label="Sampled venues")
-        market, ticket = st.columns([1.65, 1], gap="medium")
-        with market.container(key="panel_replay_market"):
+        with st.container(key="cloud_ticker_bar"):
+            top_sym, top_strip = st.columns(
+                [1.0, 4.4], gap="small", vertical_alignment="center"
+            )
+            symbol = top_sym.selectbox(
+                "Instrument",
+                list(LIVE_INSTRUMENTS),
+                format_func=symbol_label,
+                label_visibility="collapsed",
+            )
+            venues = venue_books(frame, symbol, interval)
+            with top_strip, st.container(key="cloud_ticker_strip"):
+                market_view.quote_strip(venues, symbol, feed_label="Sampled venues")
+        with st.container(key="cloud_trade_layout"):
+            market, feeds, ticket = st.columns([1.34, 1.14, 1.04], gap="small")
+        with market.container(key="panel_market"):
             market_view.heading("Price replay", "Sampled midpoint · USD")
             prices = []
             for sample in frames[: index + 1]:
@@ -320,8 +328,13 @@ def paper_replay(*, strategy=False):
                     )
             chart(prices, symbol)
             market_view.book(venues, symbol)
+        with feeds.container(key="panel_feeds"):
             market_view.venues_panel(
-                venues, symbol=symbol, detail="Sampled books", live_label="Sampled"
+                venues,
+                symbol=symbol,
+                detail="Sampled books",
+                live_label="Sampled",
+                detail_height=180,
             )
         with ticket.container(key="panel_ticket"):
             show_ticket(desk, index, symbol, venues)
@@ -344,7 +357,7 @@ def paper_replay(*, strategy=False):
             if report.event_ts <= index
         ]
         if rows:
-            st.dataframe(rows, hide_index=True, width="stretch")
+            st.dataframe(rows, hide_index=True, width="stretch", height=360)
         else:
             st.caption("No orders through this replay frame.")
     elif workspace == "Portfolio":
@@ -355,6 +368,7 @@ def paper_replay(*, strategy=False):
                 rows,
                 hide_index=True,
                 width="stretch",
+                height=360,
                 column_config={
                     label: st.column_config.NumberColumn(format="dollar")
                     for label in (
@@ -380,16 +394,14 @@ def paper_replay(*, strategy=False):
 
 
 def main():
-    st.html(
-        """
-        <header class="w-brand">
+    brand_html = """
+        <header class="w-brand w-brand-inline">
           <div class="w-wordmark"><i class="w-logo" aria-hidden="true"></i>
-            <div><h1>Wedge</h1><small>Multi-venue trading · Intraday P&L and risk</small></div>
+            <div><h1 translate="no">Wedge</h1><small>Multi-venue trading · Intraday P&L and risk</small></div>
           </div>
-          <div class="w-chip"><i class="w-dot" aria-hidden="true"></i>PAPER TRADING</div>
+          <div class="w-chip" translate="no"><i class="w-dot" aria-hidden="true"></i>PAPER TRADING</div>
         </header>
         """
-    )
     workspaces = {
         "Execution Trader / PM": [
             "Trade",
@@ -403,7 +415,7 @@ def main():
         "CRO / Risk Manager": ["Risk", "Portfolio", "Copilot"],
         "Desk Ops / SRE": ["Operations", "Venues", "Pipeline"],
     }
-    workspace = market_view.workspace_selector(workspaces)
+    workspace = market_view.workspace_selector(workspaces, brand_html=brand_html)
     if workspace in {"Replay", "Replay sandbox"}:
         paper_replay(strategy=workspace == "Replay sandbox")
     else:

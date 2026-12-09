@@ -3,11 +3,11 @@
 import asyncio
 import os
 
-from confluent_kafka import Producer
-
 
 class KafkaPublisher:
     def __init__(self, broker=None):
+        from confluent_kafka import Producer
+
         self.producer = Producer(
             {
                 "bootstrap.servers": broker

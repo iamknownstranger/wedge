@@ -48,7 +48,7 @@ flowchart LR
 
 Deploy repository `iamknownstranger/wedge`, branch `main`, and entrypoint `cloud/app.py`. The cloud app uses `cloud/requirements.txt` and is tested on Python 3.12 and 3.14. An existing Community Cloud deployment tracking that branch and entrypoint can pick up new commits. [Community Cloud deployment guide](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)
 
-**Trade** opens by default. The hosted desk uses public perpetual futures books from six venues across BTC, ETH, SOL, XRP, DOGE, and LINK. The visible workspace refreshes every two seconds.
+**Trade** opens by default. Select perpetual futures or spot to trade paper orders against public order books. The hosted spot desk uses Kraken and Bitstamp WebSockets and bounded Coinbase HTTPS snapshots for BTC, ETH, SOL, XRP, DOGE, and LINK. Spot and perpetual positions and books are separate. The visible workspace refreshes every two seconds.
 
 | Venues | Market data | Latency shown |
 | --- | --- | --- |
@@ -66,7 +66,7 @@ One shared feed worker per app process serves all sessions. The full roster open
 | Risk Manager | Firm, desk, PM, book and strategy rollups, utilization, stress tests, risk events and kill controls. |
 | Desk Ops / SRE | Venue health, RTT, reported sequence gaps, and simulated venue outages. The native workspace also exposes Kafka and checkpoint lag. |
 
-Community Cloud uses one shared market-data worker per process and one bounded paper desk per session. Switching personas does not create a new book or feed worker. The full Kafka, Tundra and IglooDB pipeline runs on the native backend.
+Community Cloud shares one bounded market-data worker per market type and process, started on demand and stopped after inactivity, and keeps one bounded paper desk per market type and session. Switching personas does not create a new book or feed worker. The full Kafka, Tundra and IglooDB pipeline runs on the native backend.
 
 The bot floor starts enabled. `stat_arb` trades cross-venue discrepancies that clear modeled taker fees. Two-leg fills are independent and can leave inventory. `mm_passive` refreshes post-only quotes with inventory skew. `exec_rebal` sends scheduled TWAP parents. Pause individual bots in the hosted Quant workspace or set `WEDGE_BOT_FLOOR=off` to disable boot activity.
 

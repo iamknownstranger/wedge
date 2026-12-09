@@ -18,6 +18,9 @@ from cloud.streams import (
 )
 from cloud.terminal import streams
 from src.wedge.market_view import (
+    book as render_book,
+)
+from src.wedge.market_view import (
     chart_segments,
     depth_rows,
     feed_status,
@@ -207,6 +210,8 @@ class TerminalTests(unittest.TestCase):
             rendered = html.call_args.args[0]
             self.assertIn("BTC/USD", rendered)
             self.assertIn("Crossed (-4.22 bps)", rendered)
+            render_book([], SYMBOL)
+            self.assertIn("Awaiting live L2 depth", html.call_args.args[0])
 
     def test_depth_combines_prices_and_skips_stale_venues(self):
         venue_books = [
@@ -288,7 +293,7 @@ class TerminalTests(unittest.TestCase):
             ).run()
             self.assertFalse(app.exception)
             self.assertEqual(app.get("button_group")[0].value, "Trade")
-            self.assertEqual(app.get("button_group")[1].value, "Price")
+            self.assertEqual(app.get("button_group")[2].value, "Price")
             self.assertIsNone(app.number_input[1].value)
             self.assertEqual(app.number_input[0].proto.step, 0.00000001)
             app.number_input[0].set_value(0.0055)

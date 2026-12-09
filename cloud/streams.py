@@ -32,6 +32,15 @@ FEEDS = {
     "paradex": ("Paradex", "https://api.prod.paradex.trade/v1/orderbook/", 0),
     "aevo": ("Aevo", "https://api.aevo.xyz/orderbook", 5),
 }
+PERPETUAL_VENUES = tuple(FEEDS)
+FEEDS.update(
+    {
+        "kraken": ("Kraken", "wss://ws.kraken.com/v2", 40),
+        "coinbase": ("Coinbase", "wss://ws-feed.exchange.coinbase.com", 60),
+        "bitstamp": ("Bitstamp", "wss://ws.bitstamp.net", 40),
+    }
+)
+SPOT_VENUES = ("kraken", "coinbase", "bitstamp")
 LIGHTER_MARKETS = dict(
     zip(
         ("ETH-USD", "BTC-USD", "SOL-USD", "DOGE-USD", "XRP-USD", "LINK-USD"),
@@ -40,7 +49,7 @@ LIGHTER_MARKETS = dict(
     )
 )
 TRADE_VENUES = frozenset({"hyperliquid", "dydx"})
-HTTP_VENUES = frozenset({"aevo", "paradex"})
+HTTP_VENUES = frozenset({"aevo", "paradex", "coinbase"})
 DEPTH = 10
 MAX_BOOK_LEVELS = 20_000
 MAX_AGE = 10
@@ -278,7 +287,7 @@ def trade_ticks(venue, message):
 
 
 class VenueStreams:
-    def __init__(self, venues=tuple(FEEDS)):
+    def __init__(self, venues=PERPETUAL_VENUES):
         self.venues = tuple(venues)
         self.lock = threading.Lock()
         self.worker = None

@@ -8,6 +8,7 @@ import streamlit as st
 from cloud.pretrade import HIERARCHY, PM_BY_BOOK
 from cloud.strategy import BOT_BOOKS, performance
 from src.wedge import market_view
+from src.wedge.instruments import LIVE_INSTRUMENTS
 from src.wedge.presentation import (
     bps_label,
     percent_label,
@@ -50,79 +51,89 @@ def stress(positions, symbol, shock):
     return pnl, gross
 
 
-def venue_inventory(desk):
-    if not any(desk.inventory.values()):
+def venue_inventory(desk, *, height=175):
+    items = [
+        (book, symbol, venue, qty)
+        for (book, symbol, venue), qty in sorted(desk.inventory.items())
+        if qty
+    ]
+    if not items:
         return
     market_view.heading("Venue inventory")
+    row_height = min(height, 38 + 35 * len(items))
     st.dataframe(
         [
             {
-                "Book": book,
+                "Book": book.title(),
                 "Instrument": symbol_label(symbol),
                 "Venue": venue_name(venue),
-                "Net quantity": str(qty),
+                "Net quantity": market_view.display(qty, 8).rstrip("0").rstrip(".")
+                or "0",
             }
-            for (book, symbol, venue), qty in sorted(desk.inventory.items())
-            if qty
+            for book, symbol, venue, qty in items
         ],
         hide_index=True,
         width="stretch",
+        height=row_height,
     )
 
 
-def risk_officer(desk):
+def risk_officer(desk, *, show_summary=True, show_matrix=True):
     positions, _ = desk.risk()
     rows = rollups(positions)
-    market_view.heading("Firm and PM risk")
-    if rows:
-        st.dataframe(rows, hide_index=True, width="stretch")
-    limits = {"Firm": "global", "PM": None, "Book": None}
-    for row in rows:
-        if row["scope"] in limits:
-            rules = desk.gateway.rules(limits[row["scope"]] or row["name"])
-            ratio = row["gross"] / rules.gross_usd
-            st.progress(
-                float(min(1, ratio)),
-                text=f"{row['name']} gross utilization · {percent_label(ratio)}",
-            )
-    market_view.heading("Stress matrix", "Instantaneous price shocks · USD")
-    symbols = ["All", *sorted({row["symbol"] for row in positions})]
-    shocks = (Decimal("-0.12"), Decimal("-0.05"), Decimal("0.05"), Decimal("0.12"))
-    st.dataframe(
-        [
+    if show_summary:
+        market_view.heading("Firm and PM risk")
+        if rows:
+            st.dataframe(rows, hide_index=True, width="stretch", height=165)
+        limits = {"Firm": "global", "PM": None, "Book": None}
+        for row in rows:
+            if row["scope"] in limits:
+                rules = desk.gateway.rules(limits[row["scope"]] or row["name"])
+                ratio = row["gross"] / rules.gross_usd
+                st.progress(
+                    float(min(1, ratio)),
+                    text=f"{row['name']} gross utilization · {percent_label(ratio)}",
+                )
+    if show_matrix:
+        market_view.heading("Stress matrix", "Instantaneous price shocks · USD")
+        symbols = ["All", *sorted({row["symbol"] for row in positions})]
+        shocks = (Decimal("-0.12"), Decimal("-0.05"), Decimal("0.05"), Decimal("0.12"))
+        st.dataframe(
+            [
+                {
+                    "Instrument": symbol_label(symbol),
+                    "Shock": percent_label(shock, signed=True),
+                    "P&L move": usd_label(pnl),
+                    "Stressed gross": usd_label(gross),
+                }
+                for symbol in symbols
+                for shock in shocks
+                for pnl, gross in [stress(positions, symbol, shock)]
+            ],
+            hide_index=True,
+            width="stretch",
+            height=225,
+        )
+        market_view.heading("Risk events")
+        events = [
             {
-                "Instrument": symbol_label(symbol),
-                "Shock": percent_label(shock, signed=True),
-                "P&L move": usd_label(pnl),
-                "Stressed gross": usd_label(gross),
+                "Book": event.order.book,
+                "Instrument": symbol_label(event.order.symbol),
+                "Order": event.order.order_id[:8],
+                "Reason": event.reason,
             }
-            for symbol in symbols
-            for shock in shocks
-            for pnl, gross in [stress(positions, symbol, shock)]
-        ],
-        hide_index=True,
-        width="stretch",
-    )
-    market_view.heading("Risk events")
-    events = [
-        {
-            "Book": event.order.book,
-            "Instrument": symbol_label(event.order.symbol),
-            "Order": event.order.order_id[:8],
-            "Reason": event.reason,
-        }
-        for event in reversed(desk.reports)
-        if event.exec_type in {"8", "9", "4"} and event.reason
-    ][:50]
-    if events:
-        st.dataframe(events, hide_index=True, width="stretch")
-    else:
-        st.caption("No risk or cancellation events.")
+            for event in reversed(desk.reports)
+            if event.exec_type in {"8", "9", "4"} and event.reason
+        ][:50]
+        if events:
+            st.dataframe(events, hide_index=True, width="stretch", height=205)
+        else:
+            st.caption("No risk or cancellation events.")
 
 
 def quant(desk, floor):
     market_view.heading("Strategy floor")
-    for column, book in zip(st.columns(3), BOT_BOOKS, strict=True):
+    for column, book in zip(st.columns(3, gap="small"), BOT_BOOKS, strict=True):
         enabled = column.toggle(book, value=floor.enabled[book], key=f"bot_{book}")
         if floor.enabled[book] and not enabled:
             for order in tuple(desk.orders.values()):
@@ -131,7 +142,9 @@ def quant(desk, floor):
         floor.enabled[book] = enabled
         column.caption(f"{PM_BY_BOOK[book]} · {floor.runs[book]} decisions")
     marks = {row["book"]: row["realized"] + row["unrealized"] for row in desk.risk()[1]}
-    st.dataframe(performance(desk, (marks,)), hide_index=True, width="stretch")
+    st.dataframe(
+        performance(desk, (marks,)), hide_index=True, width="stretch", height=165
+    )
     if desk.tca:
         st.dataframe(
             [
@@ -148,6 +161,7 @@ def quant(desk, floor):
             ],
             hide_index=True,
             width="stretch",
+            height=265,
         )
 
 
@@ -191,6 +205,7 @@ def copilot(desk):
                 ],
                 hide_index=True,
                 width="stretch",
+                height=260,
             )
     elif question == "Drawdown attribution":
         rows = sorted(
@@ -234,39 +249,47 @@ def copilot(desk):
                 ],
                 hide_index=True,
                 width="stretch",
+                height=260,
             )
 
 
 def ops(desk, markets):
-    market_view.heading("Venue feed health")
-    st.dataframe(
-        [
-            {
-                "Instrument": symbol_label(symbol),
-                "Venue": venue_name(row["name"]),
-                "Feed status": market_view.feed_status(row),
-                "WS RTT": market_view.websocket_rtt(row),
-                "Sequence gaps": row.get("sequence_gaps"),
-                "Updates": rate_label(row["updates_per_s"]),
-            }
-            for symbol, rows in markets.items()
-            for row in rows
-        ],
-        hide_index=True,
-        width="stretch",
-    )
-    venues = sorted({row["venue"] for rows in markets.values() for row in rows})
-    if venues:
-        venue = st.selectbox("Chaos target", venues, format_func=venue_name)
-        if st.button("Simulate venue outage · 15 seconds"):
-            desk.feed_faults[venue] = desk.clock() + 15_000_000
-            desk.synchronize(markets)
-        if desk.feed_faults.get(venue, 0) > desk.clock():
-            st.warning(f"{venue_name(venue)} is isolated from this paper desk.")
-            if st.button("Restore venue"):
-                desk.feed_faults.pop(venue, None)
+    left, right = st.columns([1.85, 1], gap="small")
+    with left:
+        market_view.heading("Venue feed health")
+        st.dataframe(
+            [
+                {
+                    "Instrument": symbol_label(symbol),
+                    "Venue": venue_name(row["name"]),
+                    "Feed status": market_view.feed_status(row),
+                    "WS RTT": market_view.websocket_rtt(row),
+                    "Sequence gaps": row.get("sequence_gaps"),
+                    "Updates": rate_label(row["updates_per_s"]),
+                }
+                for symbol, rows in markets.items()
+                for row in rows
+            ],
+            hide_index=True,
+            width="stretch",
+            height=380,
+        )
+    with right:
+        market_view.heading("Chaos controls")
+        venues = sorted({row["venue"] for rows in markets.values() for row in rows})
+        if venues:
+            venue = st.selectbox("Chaos target", venues, format_func=venue_name)
+            if st.button("Simulate venue outage · 15 seconds", width="stretch"):
+                desk.feed_faults[venue] = desk.clock() + 15_000_000
                 desk.synchronize(markets)
-    st.caption("Kafka lag and publication epochs are exposed by the native workspace.")
+            if desk.feed_faults.get(venue, 0) > desk.clock():
+                st.warning(f"{venue_name(venue)} is isolated from this paper desk.")
+                if st.button("Restore venue", width="stretch"):
+                    desk.feed_faults.pop(venue, None)
+                    desk.synchronize(markets)
+        st.caption(
+            "Kafka lag and publication epochs are exposed by the native workspace."
+        )
 
 
 def internal_crosses(desk):
@@ -275,11 +298,18 @@ def internal_crosses(desk):
     rows = [
         {
             "Instrument": symbol_label(buy.symbol),
-            "Buying book": buy.book,
-            "Selling book": sell.book,
-            "Crossable quantity": str(min(buy.leaves, sell.leaves)),
-            "Buy limit": str(buy.limit),
-            "Sell limit": str(sell.limit),
+            "Buying book": buy.book.title(),
+            "Selling book": sell.book.title(),
+            "Crossable quantity": market_view.display(min(buy.leaves, sell.leaves), 8)
+            .rstrip("0")
+            .rstrip(".")
+            or "0",
+            "Buy limit": market_view.display(
+                buy.limit, LIVE_INSTRUMENTS[buy.symbol].price_places
+            ),
+            "Sell limit": market_view.display(
+                sell.limit, LIVE_INSTRUMENTS[sell.symbol].price_places
+            ),
         }
         for buy in buys
         for sell in sells

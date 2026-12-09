@@ -69,24 +69,36 @@ def sandbox(tape):
     stamp = datetime.fromtimestamp(frames[target]["ts"] / 1000, UTC)
     st.caption(f"Frame {target + 1} of {len(frames)} · {stamp:%H:%M:%S} UTC")
     st.progress((target + 1) / len(frames))
-    with st.expander("Branch this frame", expanded=saved["branch"] is None):
-        book = st.selectbox("Risk override book", BOT_BOOKS)
-        max_order = st.number_input("Order notional cap · USD", 1, 1_000_000, 100)
-        if st.button("Create branch"):
-            saved["branch"] = twin.branch(target, book, {"order_usd": max_order})
-            saved["branch_frame"] = target
-    market_view.heading("Strategy comparison")
-    if branch := saved["branch"]:
-        a, b = st.columns(2)
-        a.caption("Baseline")
-        b.caption(f"Branch from frame {saved['branch_frame'] + 1}")
-        a.dataframe(
-            performance(twin.desk, twin.equity), hide_index=True, width="stretch"
-        )
-        b.dataframe(
-            performance(branch.desk, branch.equity), hide_index=True, width="stretch"
-        )
-    else:
-        st.dataframe(
-            performance(twin.desk, twin.equity), hide_index=True, width="stretch"
-        )
+    left, right = st.columns([0.85, 1.8], gap="small")
+    with left:
+        with st.expander("Branch this frame", expanded=saved["branch"] is None):
+            book = st.selectbox("Risk override book", BOT_BOOKS)
+            max_order = st.number_input("Order notional cap · USD", 1, 1_000_000, 100)
+            if st.button("Create branch", width="stretch"):
+                saved["branch"] = twin.branch(target, book, {"order_usd": max_order})
+                saved["branch_frame"] = target
+    with right:
+        market_view.heading("Strategy comparison")
+        if branch := saved["branch"]:
+            a, b = st.columns(2, gap="small")
+            a.caption("Baseline")
+            b.caption(f"Branch from frame {saved['branch_frame'] + 1}")
+            a.dataframe(
+                performance(twin.desk, twin.equity),
+                hide_index=True,
+                width="stretch",
+                height=190,
+            )
+            b.dataframe(
+                performance(branch.desk, branch.equity),
+                hide_index=True,
+                width="stretch",
+                height=190,
+            )
+        else:
+            st.dataframe(
+                performance(twin.desk, twin.equity),
+                hide_index=True,
+                width="stretch",
+                height=210,
+            )
