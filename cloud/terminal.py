@@ -381,10 +381,10 @@ def trade_feeds(symbol, spot_settings):
 
 def trade(symbol, spot_settings):
     with st.container(key="cloud_trade_layout"):
-        market, feeds, ticket = st.columns([1.36, 1.14, 1.02], gap="small")
+        market, feeds, ticket = st.columns([1.4, 1.12, 1.0], gap="small")
     with market.container(key="panel_market"):
         hdr_col, toggle_col = st.columns(
-            [1.65, 1], gap="small", vertical_alignment="center"
+            [1.5, 1], gap="small", vertical_alignment="center"
         )
         chart = (
             toggle_col.segmented_control(

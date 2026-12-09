@@ -116,9 +116,10 @@ div[class*="st-key-panel_"] [data-testid="stVerticalBlock"]{gap:.4rem}
 .w-title span{font-size:.72rem;color:var(--muted);text-align:right}
 .w-ticket-jump{display:none}
 [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > :has(.w-ticket-jump){display:none}
+.st-key-cloud_trade_layout{margin-top:.45rem}
 .w-table-scroll{width:100%;min-width:0;overflow-x:auto;overscroll-behavior:contain}
 .w-table{border-collapse:collapse;width:100%;table-layout:auto;font-variant-numeric:tabular-nums;color:var(--text)}
-.w-table th,.w-table td{padding:.28rem .16rem;white-space:nowrap;text-align:right;font-size:.72rem;transition:background-color .15s ease}
+.w-table th,.w-table td{padding:.28rem .14rem;white-space:nowrap;text-align:right;font-size:.71rem;transition:background-color .15s ease}
 .w-table tbody tr:hover td{background:#162336}
 .w-table td:not(:first-child){font-family:var(--mono)}
 .w-table th:first-child,.w-table td:first-child{text-align:left;padding-left:0}
@@ -130,7 +131,7 @@ div[class*="st-key-panel_"] [data-testid="stVerticalBlock"]{gap:.4rem}
 .w-venue .w-dot{width:.34rem;height:.34rem}
 .w-legend{display:flex;gap:.75rem;color:var(--muted);font-size:.72rem}
 .w-legend span{display:inline-flex;align-items:center;gap:.28rem}
-.w-depth{display:grid;grid-template-columns:1fr 1fr;gap:.7rem}
+.w-depth{display:grid;grid-template-columns:1fr 1fr;gap:.45rem}
 .w-depth .w-table td{padding-top:.28rem;padding-bottom:.28rem}
 .w-review{background:#152638;border:1px solid #36536c;border-radius:7px;padding:.45rem .58rem;color:var(--text);font-size:.75rem}
 .w-review strong{display:block;font-size:.84rem;margin-bottom:.15rem}
@@ -218,6 +219,7 @@ div[class*="st-key-panel_"] [data-testid="stVerticalBlock"]{gap:.4rem}
 }
 @media(max-width:768px){
   [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > :has(.w-ticket-jump){display:block}
+  .st-key-cloud_trade_layout{margin-top:0}
   .w-ticket-jump{display:inline-flex;align-items:center;min-height:44px;color:var(--mint)}
   .w-ticket-jump:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
   .st-key-cloud_trade_layout [data-testid="stHorizontalBlock"]:has(.st-key-panel_market):has(.st-key-panel_ticket) > [data-testid="stColumn"],
