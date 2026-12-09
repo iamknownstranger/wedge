@@ -374,8 +374,8 @@ def trade_feeds(symbol, spot_settings):
         detail="Spot market feeds" if spot else "Public market feeds",
         detail_height=190,
     )
-    st.caption(
-        "WS ping/pong RTT · HTTPS request latency in detail · Modeled taker fees"
+    st.html(
+        '<p class="w-feeds-note">WS ping/pong RTT · HTTPS request latency in detail · Modeled taker fees</p>'
     )
 
 
