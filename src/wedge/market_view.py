@@ -302,7 +302,7 @@ def depth_rows(venues):
     return rows
 
 
-def depth_chart(venues, mid, unit, price_format, *, height=272):
+def depth_chart(venues, mid, unit, price_format, *, height=295):
     rows = depth_rows(venues)
     if not rows:
         st.info("Waiting for fresh order-book depth.")
@@ -428,7 +428,7 @@ def quote_price_rows(samples):
 
 
 def market_chart(
-    venues, symbol, view, *, history_key="wedge_quote_history", height=272
+    venues, symbol, view, *, history_key="wedge_quote_history", height=295
 ):
     _, _, mid = top_quotes(venues)
     samples = remember_quotes({symbol: venues}, history_key)[symbol]
